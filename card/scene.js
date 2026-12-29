@@ -109,7 +109,7 @@ export class FlowerShower {
 /* ---------- the diorama ---------- */
 export class Diorama {
   constructor(T, { preview = false } = {}) {
-    this.group = new THREE.Group(); this.t = 0; this.running = false; this.shadowsDirty = true; const G = this.group; this.o = new THREE.Object3D();
+    this.group = new THREE.Group(); this.lean = 0; this.leanDrawn = 0; this.t = 0; this.running = false; this.shadowsDirty = true; const G = this.group; this.o = new THREE.Object3D();
     const [h, d] = lights(); d.castShadow = true; d.shadow.mapSize.set(1536, 1536); const sc = d.shadow.camera; sc.left = -.95; sc.right = .95; sc.top = 1.25; sc.bottom = -.85; sc.near = .2; sc.far = 4.5; d.shadow.radius = 5; d.shadow.bias = -.0012; d.shadow.normalBias = .004; d.target.position.set(0, .35, .35); G.add(h, d, d.target);
 
     // floor: a clean garden over the printed picture, so the couple really leaves the card
@@ -173,20 +173,20 @@ export class Diorama {
   /** whole opening as a function of time, so it can be replayed or checked at any moment */
   pose(t) {
     t = Math.max(0, t - .4);                                // the flowers get a head start, then the card opens behind them
-    const D = DEPTH, g = this.group; this.shadowsDirty = t < 5;
+    const D = DEPTH, g = this.group; const lean = this.lean; this.shadowsDirty = t < 5 || Math.abs(lean - this.leanDrawn) > .01; if (this.shadowsDirty) this.leanDrawn = lean;
     this.floorMat.opacity = seg(t, .75, .35);
     // cover lifts up from the card
-    const w = seg(t, .85, 1.35); this.wall.visible = t > .8; this.wall.rotation.x = (1 - outBack(inOut(w), .9)) * Math.PI / 2 * .985; this.wall.position.y = .012 * (1 - w);
+    const w = seg(t, .85, 1.35); this.wall.visible = t > .8; this.wall.rotation.x = (1 - outBack(inOut(w), .9)) * Math.PI / 2 * .985 - lean * inOut(w); this.wall.position.y = .012 * (1 - w);
     // layers slide apart: this is what gives the depth
     const s = (z, a, d = .9) => z * outBack(seg(t, a, d), 1.1);
     this.arch.position.z = .003 + s(D.arch, 1.7); this.veil.position.z = .004 + s(D.veil, 1.75); this.tag.position.z = .005 + s(D.tagline, 1.9); this.logo.position.z = .006 + s(D.logo, 1.9);
     this.logo.userData.mesh.userData.reveal.value = inOut(seg(t, 2.5, .9)); this.tag.userData.mesh.userData.reveal.value = inOut(seg(t, 2.95, .9));
     // couple: starts lying exactly on its printed place, then stands up and steps back
-    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .8; this.couple.rotation.x = -(1 - c) * Math.PI / 2; this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs);
-    const rise = (o, a, z, d = .8) => { const k = seg(t, a, d); o.visible = k > 0; o.position.z = z; o.scale.set(1, Math.max(.001, outBack(k, 1.5)), 1); };
+    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .8; this.couple.rotation.x = -(1 - c) * Math.PI / 2 - lean * clamp(c); this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs);
+    const rise = (o, a, z, d = .8) => { const k = seg(t, a, d); o.visible = k > 0; o.position.z = z; o.rotation.x = -lean; o.scale.set(1, Math.max(.001, outBack(k, 1.5)), 1); };
     rise(this.flR, 2.2, D.flowersR); rise(this.flL, 2.3, D.flowersL);
-    this.icons.forEach((o, i) => { const k = seg(t, 2.75 + i * .13, .7); o.visible = k > 0; o.rotation.x = -Math.PI / 2 + (Math.PI / 2 - .34) * outBack(k, 1.7); });
-    this.love.position.z = D.love; this.love.visible = t > 3.2; this.love.position.y = Math.sin(t * 1.1) * .004;
+    this.icons.forEach((o, i) => { const k = seg(t, 2.75 + i * .13, .7); o.visible = k > 0; o.rotation.x = -Math.PI / 2 + (Math.PI / 2 - .34 - lean * .55) * outBack(k, 1.7); });
+    this.love.position.z = D.love; this.love.rotation.x = -lean; this.love.visible = t > 3.2; this.love.position.y = Math.sin(t * 1.1) * .004;
     const lk = seg(t, 3.3, 1.5); this.love.userData.mesh.userData.reveal.value = inOut(lk);
     // wind
     const wind = Math.sin(t * 1.3) * .012 + Math.sin(t * 2.1 + 1) * .006; this.flL.rotation.z = wind; this.flR.rotation.z = -wind * .8; this.veil.rotation.y = Math.sin(t * .9) * .015;
@@ -195,6 +195,6 @@ export class Diorama {
     // drifting petals
     const at = Math.max(0, t - 1.2); this.airP.forEach((p, i) => { const cyc = p.ph + at * p.sp, u = cyc % 1, y = 1.42 - u * 1.55, on = Math.abs(p.x) < .49 && p.z > 0; const yy = on ? Math.max(.008, y) : y - .12, land = on && y < .008; const fade = Math.min(1, u * 9, (1 - u) * 11) * clamp(at * 1.2); o.position.set(p.x + Math.sin(cyc * 9 + p.a) * p.q, yy, p.z + Math.cos(cyc * 7 + p.b) * p.q); land ? o.rotation.set(-Math.PI / 2, 0, p.a) : o.rotation.set(p.a + t * p.w, p.b + t * p.w * .7, p.a); o.scale.setScalar(Math.max(1e-4, p.s * fade)); o.updateMatrix(); this.air.setMatrixAt(i, o.matrix); }); this.air.instanceMatrix.needsUpdate = true;
     // butterfly
-    const f = this.fly; f.visible = t > 3.1; if (f.visible) { let x, y, z, flap = Math.sin(t * 21) * .95; const wp = [-.40 + lk * .27, .70 - lk * .05 + Math.sin(t * 6) * .012, D.love + .03]; const q = t - 4.8, e = inOut(clamp(q / 1.6)); const ox = Math.sin(q * .55 + 3.5) * .36, oy = .88 + Math.sin(q * 1.1) * .11, oz = .50 + Math.cos(q * .55 + 3.5) * .17; const i = outCubic(seg(t, 3.1, .3)); x = wp[0] * (1 - e) + ox * e; y = (wp[1] + (1 - i) * .25) * (1 - e) + oy * e; z = wp[2] * (1 - e) + oz * e; f.position.set(x, y, z); f.rotation.set(-.55, Math.sin(t * .7) * .4, -.35 + Math.sin(t * 1.7) * .25); this.wings[0].rotation.y = -flap; this.wings[1].rotation.y = flap; }
+    const f = this.fly; f.visible = t > 3.1; if (f.visible) { let x, y, z, flap = Math.sin(t * 21) * .95; const wp = [-.40 + lk * .27, .70 - lk * .05 + Math.sin(t * 6) * .012, D.love + .03]; const q = t - 4.8, e = inOut(clamp(q / 1.6)); const ox = Math.sin(q * .55 + 3.5) * .36, oy = .88 + Math.sin(q * 1.1) * .11, oz = .50 + Math.cos(q * .55 + 3.5) * .17; const i = outCubic(seg(t, 3.1, .3)); x = wp[0] * (1 - e) + ox * e; y = (wp[1] + (1 - i) * .25) * (1 - e) + oy * e; z = wp[2] * (1 - e) + oz * e; f.position.set(x, y * Math.cos(lean), z - y * Math.sin(lean)); f.rotation.set(-.55 - lean, Math.sin(t * .7) * .4, -.35 + Math.sin(t * 1.7) * .25); this.wings[0].rotation.y = -flap; this.wings[1].rotation.y = flap; }
   }
 }

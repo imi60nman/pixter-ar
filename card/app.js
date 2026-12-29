@@ -1,5 +1,6 @@
 import * as THREE from './lib/three.module.min.js';
-import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js';
+import { squarePose } from './qr-pose.js?v=2';
+import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=2';
 
 const $ = id => document.getElementById(id), show = (id, on) => $(id).classList.toggle('off', !on);
 const q = new URLSearchParams(location.search), stage = $('stage');
@@ -21,13 +22,17 @@ function resize() {
 }
 addEventListener('resize', resize);
 
+// Seen from high above, upright layers would show only their top edges, so they lean back to keep facing the viewer.
+const LEAN_FROM = 48 * Math.PI / 180, LEAN_MAX = 46 * Math.PI / 180, eye = new THREE.Vector3();
+function lean(dt) { eye.setFromMatrixPosition(camera.matrix); const up = Math.atan2(eye.y - .3, Math.hypot(eye.x, eye.z - .4)), to = Math.min(LEAN_MAX, Math.max(0, (up - LEAN_FROM) * 1.1)); S.dio.lean += (to - S.dio.lean) * (1 - Math.exp(-dt * 5)); }
+
 function open() { S.played = true; S.dio.play(); S.shower.play(); show('guide', false); S.toolsAt = performance.now() + 5200; }
 $('replay').onclick = () => open();
 
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!S.dio) return;
-  if (S.mode === 'ar') track(now, dt); else if (S.mode === 'view') orbit(dt);
+  if (S.mode === 'ar') track(now, dt); else if (S.mode === 'view') orbit(dt); if (S.mode && scene.visible) lean(dt);
   if (S.freeze !== undefined) { S.dio.pose(S.freeze); S.shower.t = S.freeze - 1e-4; S.shower.update(1e-4, camera.aspect); } else { if (S.played) S.dio.update(dt); S.shower.update(dt, camera.aspect); }
   const tools = S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible); if (tools !== S.tools) show('tools', S.tools = tools);
   draw();
@@ -43,9 +48,32 @@ function onPose(world) {
   if (!world) { S.seen = false; return; }
   // tracker units are target pixels, origin at the card's lower left. Bring to card widths, origin at the centre.
   m4.fromArray(world).decompose(v3, qt, sc); const [w, h] = S.dims; const c = new THREE.Vector3(w / 2, h / 2, 0).applyQuaternion(qt).add(v3).divideScalar(w);
-  S.target = { p: c, q: qt.clone() }; const now = performance.now();
-  if (!S.seen) { if (now - S.lastSeen > 900 || !S.played) { S.pos.copy(c); S.quat.copy(qt); } if (!S.played || now - S.lastSeen > 6000) open(); else show('guide', false); }
-  S.seen = true; S.lastSeen = now;
+  const now = performance.now(); S.cardAt = now; if (S.src === 'qr' && ++S.cardHits < 4) return;   // be sure it is really the card before leaving the QR
+  place('card', c, qt); S.seen = true;
+}
+function place(src, p, q) {
+  const now = performance.now(), gap = now - S.lastSeen, swap = S.src !== src; S.target = { p: p.clone(), q: q.clone() };
+  if (swap || gap > 900 || !S.played) { S.pos.copy(p); S.quat.copy(q); }
+  S.src = src; S.lastSeen = now; S.cardHits = 0; if (S.print) S.print.visible = src === 'qr';
+  if (swap || !S.played || gap > 6000) open(); else show('guide', false);
+}
+
+/* ---------- opening from the QR code alone ---------- */
+const QR_FILL = .60, QR_DOWN = .30;                           // on a lone QR code the card opens at 60% of the screen's width, a little below the code's centre
+async function qrLoop() {
+  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=2'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
+  let first = 0, was = null; const rest = ms => new Promise(r => setTimeout(r, ms));
+  try { while (S.mode === 'ar') {
+    const now = performance.now(); if (!S.pctx || now - (S.cardAt || -1e9) < 1500) { first = 0; await rest(200); continue; }     // the whole card is in view, no need for the code
+    const w = S.pw, h = S.ph, f = S.focal, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw) { if (now - first > 1500) first = 0; await rest(S.src === 'qr' ? 15 : 60); continue; }
+    first = first || now; const side = Math.max(Math.hypot(r.c[1][0] - r.c[0][0], r.c[1][1] - r.c[0][1]), Math.hypot(r.c[3][0] - r.c[0][0], r.c[3][1] - r.c[0][1]));
+    // a small code may belong to a card that is fully in view: give the card a moment to be found first
+    if (S.src !== 'qr' && side < w * .17 && performance.now() - first < 1600) { await rest(60); continue; }
+    const P = squarePose(r.c, f, w, h, S.src === 'qr' ? was : null); if (P && P.err < .02 && performance.now() - (S.cardAt || -1e9) > 600) {
+      was = P.q.clone(); if (S.src !== 'qr' || performance.now() - S.lastSeen > 2500) S.qrScale = Math.min(6, Math.max(.8, QR_FILL * -P.p.z * 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(camera.aspect, .62)));
+      place('qr', P.p.divideScalar(S.qrScale).add(v3.set(0, -QR_DOWN, 0).applyQuaternion(P.q)), P.q); }
+    await rest(10);
+  } } catch (e) { console.warn('QR reader stopped', e); } finally { wk.terminate(); S.qrOn = false; }
 }
 function track(now, dt) {
   if (S.proc && S.video.readyState >= 2) S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph);
@@ -55,7 +83,7 @@ function track(now, dt) {
     camera.matrix.compose(S.pos, S.quat, one).multiply(CARD_FROM_SCENE).invert(); camera.matrixWorldNeedsUpdate = true;
   }
   const held = S.played && now - S.lastSeen < 1100 || S.seen; scene.visible = !!S.target && held;
-  if (S.played && !held) { $('hint').textContent = 'Bring the whole card back into view'; show('guide', true); }
+  if (S.played && !held) { $('hint').textContent = 'Point back at the card or its QR code'; show('guide', true); }
 }
 async function startCamera() {
   if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error('no camera'), { name: 'Unsupported' });
@@ -75,11 +103,11 @@ async function startTracker() {
 async function startAR() {
   show('stop', false); show('load', true); document.body.classList.remove('view');
   try { await startCamera(); } catch (e) { return stopped(e); }
-  S.mode = 'ar'; S.played = false; S.target = null; S.seen = false; $('loadmsg').textContent = 'Getting the flowers ready…';
+  S.mode = 'ar'; S.played = false; S.target = null; S.seen = false; S.src = null; S.cardHits = 0; $('loadmsg').textContent = 'Getting the flowers ready…';
   try { await ready; await startTracker(); } catch (e) { console.error(e); return stopped(Object.assign(e, { name: 'Tracker' })); }
   // turning the phone changes the picture's shape, so the tracker is set up again
   S.video.onresize = () => { if (S.video.videoWidth !== S.vw) startTracker(); };
-  $('hint').textContent = 'Fit the whole card in the frame'; show('load', false); show('guide', true);
+  $('hint').textContent = 'Point at the card or its QR code'; show('load', false); show('guide', true); qrLoop(); await makePrint(); S.print.visible = S.src === 'qr';
 }
 function stopped(e) {
   show('load', false); show('stop', true); S.mode = null;
@@ -97,9 +125,13 @@ S.orbit = O;
 $('gl').addEventListener('pointerdown', e => { if (S.mode === 'view') { O.down = [e.clientX, e.clientY, O.ty, O.tp]; $('gl').setPointerCapture(e.pointerId); } });
 $('gl').addEventListener('pointermove', e => { if (O.down) { O.ty = Math.max(-1.35, Math.min(1.35, O.down[2] - (e.clientX - O.down[0]) * .006)); O.tp = Math.max(.05, Math.min(1.45, O.down[3] + (e.clientY - O.down[1]) * .005)); O.idle = -4; } });
 addEventListener('pointerup', () => O.down = null); addEventListener('pointercancel', () => O.down = null);
+async function makePrint() {                                  // the printed card itself, for when there is no real one under the scene
+  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  S.print = new THREE.Mesh(new THREE.BoxGeometry(1, .008, CARD_H), [0, 0, 1, 0, 0, 0].map(i => new THREE.MeshBasicMaterial(i ? { map: t } : { color: '#cdbb9b' }))); S.print.position.set(0, -.0045, CARD_H / 2 - HINGE); S.dio.group.add(S.print);
+}
 async function startView() {
   show('stop', false); show('load', true); $('loadmsg').textContent = 'Getting the flowers ready…'; await ready; S.mode = 'view'; document.body.classList.add('view');
-  if (!S.print) { const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg'); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; S.print = new THREE.Mesh(new THREE.BoxGeometry(1, .008, CARD_H), [0, 0, 1, 0, 0, 0].map(i => new THREE.MeshBasicMaterial(i ? { map: t } : { color: '#cdbb9b' }))); S.print.position.set(0, -.0045, CARD_H / 2 - HINGE); S.dio.group.add(S.print); }
+  await makePrint(); S.print.visible = true;
   scene.visible = true; resize(); show('load', false); setTimeout(open, 500);
 }
 

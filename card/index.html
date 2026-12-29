@@ -6,7 +6,7 @@
 <title>Pixter Weddings: the card comes alive</title>
 <meta name="description" content="Point your phone at the Pixter Weddings card and watch it open.">
 <meta name="theme-color" content="#121a0c">
-<link rel="modulepreload" href="app.js"><link rel="modulepreload" href="scene.js"><link rel="modulepreload" href="lib/three.module.min.js">
+<link rel="modulepreload" href="app.js?v=2"><link rel="modulepreload" href="scene.js?v=2"><link rel="modulepreload" href="lib/three.module.min.js">
 <style>
   :root{--ink:#121a0c;--cream:#f7eeda;--gold:#dcb465}
   *{box-sizing:border-box;margin:0}
@@ -32,10 +32,10 @@
 </head>
 <body>
 <div id="stage"><canvas id="gl"></canvas></div>
-<div id="guide" class="off"><div class="box"><i></i><i></i><i></i><i></i></div><p id="hint">Fit the whole card in the frame</p></div>
+<div id="guide" class="off"><div class="box"><i></i><i></i><i></i><i></i></div><p id="hint">Point at the card or its QR code</p></div>
 <div id="tools" class="off"><button id="replay" class="quiet">Play again</button></div>
-<div id="load" class="panel" role="status"><img src="assets/logo.webp" alt="Pixter Weddings"><div class="bar"><i id="bar"></i></div><p id="loadmsg">Allow the camera, then point it at the card.</p></div>
+<div id="load" class="panel" role="status"><img src="assets/logo.webp" alt="Pixter Weddings"><div class="bar"><i id="bar"></i></div><p id="loadmsg">Allow the camera, then point it at the card or its QR code.</p></div>
 <div id="stop" class="panel off"><img src="assets/logo.webp" alt="Pixter Weddings"><p id="stopmsg"></p><div class="row"><button id="retry">Turn on camera</button><button id="noCam" class="quiet">View without camera</button></div></div>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=2"></script>
 </body>
 </html>
