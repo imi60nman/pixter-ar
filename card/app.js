@@ -1,10 +1,11 @@
 import * as THREE from './lib/three.module.min.js';
-import { squarePose } from './qr-pose.js?v=3';
-import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=3';
+import { Pose, Calm } from './qr-pose.js?v=4';
+import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=4';
+import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=4';
 
 const $ = id => document.getElementById(id), show = (id, on) => $(id).classList.toggle('off', !on);
 const q = new URLSearchParams(location.search), stage = $('stage');
-const VERSION = 'v3', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
+const VERSION = 'v4', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
 const renderer = card3D();
 renderer.autoClear = false; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .02, 60); camera.matrixAutoUpdate = false;
@@ -19,7 +20,7 @@ function resize() {
   if (S.mode === 'ar' && S.pw) {                              // match the lens to the part of the video that is on screen (object-fit: cover)
     const shownH = Math.max(h, w * S.ph / S.pw); camera.fov = 2 * Math.atan((S.ph / 2 / S.focal) * (h / shownH)) * 180 / Math.PI;
   } else camera.fov = w / h < .8 ? 44 : 34;
-  camera.updateProjectionMatrix();
+  camera.updateProjectionMatrix(); fitBack();
 }
 addEventListener('resize', resize);
 
@@ -33,7 +34,7 @@ $('replay').onclick = () => open();
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!S.dio) return;
-  if (S.mode === 'ar') track(now, dt); else if (S.mode === 'view') orbit(dt); if (S.mode && scene.visible) lean(dt);
+  if (S.mode === 'ar') track(now); else if (S.mode === 'view') orbit(dt); if (S.mode && scene.visible) lean(dt);
   if (S.freeze !== undefined) { S.dio.pose(S.freeze); S.shower.t = S.freeze - 1e-4; S.shower.update(1e-4, camera.aspect); } else { if (S.played) S.dio.update(dt); S.shower.update(dt, camera.aspect); }
   const again = !!S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible), cam = S.mode === 'view' && !!S.offerCam && again, skip = S.mode === 'ar' && !scene.visible && now - S.lostAt > 9000, key = `${again}${cam}${skip}`;
   if (key !== S.tools) { S.tools = key; show('replay', again); show('retry', cam); show('noCam', skip); show('tools', again || skip); }
@@ -41,53 +42,87 @@ function frame(now) {
 }
 function draw() {
   if (S.dio.shadowsDirty || S.freeze !== undefined) renderer.shadowMap.needsUpdate = true;
-  renderer.clear(); if (scene.visible) renderer.render(scene, camera); if (S.shower.active) { renderer.clearDepth(); renderer.render(S.shower.scene, S.shower.cam); }
+  renderer.clear(); if (S.mode === 'ar' && S.back?.ready && !S.backOff) { renderer.render(S.back.scene, S.back.cam); if (S.back.checks < 12) checkBack(); } if (scene.visible) renderer.render(scene, camera); if (S.shower.active) { renderer.clearDepth(); renderer.render(S.shower.scene, S.shower.cam); }
 }
 
 /* ---------- AR ---------- */
-const m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), qt = new THREE.Quaternion(), sc = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
-function onPose(world) {
-  if (S.mode !== 'ar') return;
-  if (!world) { S.seen = false; return; }
-  // tracker units are target pixels, origin at the card's lower left. Bring to card widths, origin at the centre.
-  m4.fromArray(world).decompose(v3, qt, sc); const [w, h] = S.dims; const c = new THREE.Vector3(w / 2, h / 2, 0).applyQuaternion(qt).add(v3).divideScalar(w);
-  const now = performance.now(); S.cardAt = now; if (S.src === 'qr' && ++S.cardHits < 4) return;   // be sure it is really the card before leaving the QR
-  place('card', c, qt); S.seen = true;
-}
-function place(src, p, q) {
-  const now = performance.now(), gap = now - S.lastSeen, swap = S.src !== src; S.target = { p: p.clone(), q: q.clone() };
-  if (swap || gap > 900 || !S.played) { S.pos.copy(p); S.quat.copy(q); }
-  S.src = src; S.lastSeen = now; S.cardHits = 0; if (S.print) S.print.visible = src === 'qr';
+const m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), qt = new THREE.Quaternion(), sc = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), calm = new Calm(); S.calm = Calm;
+const QR_FILL = .60, QR_DOWN = .30;                           // on a lone QR code the card opens at 60% of the screen's width, a little below the code's centre
+const ON_CARD = { x: -.359, y: .4943, side: .07987 };         // where the QR code is printed on the card, in card widths from the card's centre
+const FROM_CARD = [1 / ON_CARD.side, 0, -ON_CARD.x / ON_CARD.side, 0, 1 / ON_CARD.side, -ON_CARD.y / ON_CARD.side, 0, 0, 1];
+const corners = (x, y) => [[-x, -y], [x, -y], [x, y], [-x, y]];
+
+function place(src, P, now) {                                 // P: the pattern's own position, in its own widths
+  const gap = now - S.lastSeen, swap = S.src !== src; if (swap || gap > 600 || !S.played) calm.reset(); const c = calm.step(P, now);
+  if (src === 'qr') {
+    if (swap || gap > 2500 || !S.qrScale) S.qrScale = Math.min(6, Math.max(.8, QR_FILL * -P.p.z * 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(camera.aspect, .62)));
+    c.p.divideScalar(S.qrScale).add(v3.set(0, -QR_DOWN, 0).applyQuaternion(c.q));
+  }
+  S.target = c; camera.matrix.compose(c.p, c.q, one).multiply(CARD_FROM_SCENE).invert(); camera.matrixWorldNeedsUpdate = true;
+  S.src = src; S.lastSeen = now; if (S.print) S.print.visible = src === 'qr';
   if (swap || !S.played || gap > 6000) open(); else show('guide', false);
 }
+function lock(src, t, H) { S.lock = { src, t, H, pose: new Pose(src === 'qr' ? .5 : .5, src === 'qr' ? .5 : CARD_H / 2), vel: [0, 0], miss: 0, tried: 0, born: performance.now() }; S.ctl?.stopProcessVideo?.(); }
+function wholeCard(H) {                                       // is that QR code the one printed on the card, with the card around it?
+  if (!S.cardT || !S.isNew) return null; const r = align(S.video, S.vw, S.vh, mul(H, FROM_CARD), S.cardT, { near: [ON_CARD.x, ON_CARD.y, .3, .6, 1] }); return r.corr > .6 && r.cover > .3 ? r.H : null;
+}
+function onPicture(now) {                                     // a new camera picture: find the pattern in it and draw both together
+  const v = S.video; S.back.tex.needsUpdate = true; S.back.ready = true; S.onframe?.(v); if (S.ctl?.processingVideo) S.pctx.drawImage(v, 0, 0, S.pw, S.ph);
+  if (S.found && !S.lock) { const f = S.found, r = align(v, S.vw, S.vh, f.H, f.t, { wide: true }); if (r.corr > .55) { lock(f.src, f.t, r.H); S.lock.small = f.small; S.found = null; } else if (++f.tries > 5) { S.found = null; if (f.src === 'card') S.cardFails = (S.cardFails || 0) + 1; } }
+  const L = S.lock, t0 = performance.now(); if (!L) return;
+  const c0 = at(L.H, 0, 0), guess = mul([1, 0, L.vel[0], 0, 1, L.vel[1], 0, 0, 1], L.H), r = align(v, S.vw, S.vh, guess, L.t, { wide: L.miss > 0, lite: S.lite });
+  if (r.corr < .5 || r.cover < .15) { L.vel = [0, 0]; if (++L.miss > 10) S.lock = null; return; }
+  const c1 = at(r.H, 0, 0); S.ms = (S.ms || 0) * .95 + (performance.now() - t0) * .05; if (S.ms > 15) S.lite = true; L.vel = L.miss ? [0, 0] : [(c1[0] - c0[0]) * .8, (c1[1] - c0[1]) * .8]; L.miss = 0; L.H = r.H; S.corr = r.corr;
+  if (L.src === 'qr' && S.isNew && L.tried < 12 && now - (L.at || 0) > (S.played ? 350 : 90)) { L.at = now; L.tried++; const H = wholeCard(r.H); if (H) { lock('card', S.cardT, H); return; } }
+  if (L.src === 'qr' && L.small && S.src !== 'qr' && now - L.born < 900) return;    // a small code is probably on a card: give that a moment
+  const P = L.pose.update(L.H, S.focal * S.vw / S.pw, S.vw, S.vh); if (P && P.err < .03) place(L.src, P, now);
+}
 
-/* ---------- opening from the QR code alone ---------- */
-const QR_FILL = .60, QR_DOWN = .30;                           // on a lone QR code the card opens at 60% of the screen's width, a little below the code's centre
+/* ---------- finding the QR code ---------- */
+const templates = {};
+function qrTemplate(text, { n, bits }) {
+  if (templates[text]) return templates[text]; const q = 2, k = 8, c = Object.assign(document.createElement('canvas'), { width: (n + 2 * q) * k, height: (n + 2 * q) * k }), g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (bits[y * n + x]) g.fillRect((x + q) * k, (y + q) * k, k, k); return templates[text] = makeTemplate(c, .5 + q / n, .5 + q / n);
+}
 async function qrLoop() {
-  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=3'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
-  let first = 0, was = null; const rest = ms => new Promise(r => setTimeout(r, ms));
+  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=4'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
   try { while (S.mode === 'ar') {
-    const now = performance.now(); if (!S.pctx || now - (S.cardAt || -1e9) < 1500) { first = 0; await rest(200); continue; }     // the whole card is in view, no need for the code
-    const w = S.pw, h = S.ph, f = S.focal, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw) { if (now - first > 1500) first = 0; await rest(S.src === 'qr' ? 15 : 60); continue; }
-    first = first || now; const side = Math.max(Math.hypot(r.c[1][0] - r.c[0][0], r.c[1][1] - r.c[0][1]), Math.hypot(r.c[3][0] - r.c[0][0], r.c[3][1] - r.c[0][1]));
-    // a small code may belong to a card that is fully in view: give the card a moment to be found first
-    if (S.src !== 'qr' && side < w * .17 && performance.now() - first < 1600) { await rest(60); continue; }
-    const P = squarePose(r.c, f, w, h, S.src === 'qr' ? was : null); if (P && P.err < .02 && performance.now() - (S.cardAt || -1e9) > 600) {
-      was = P.q.clone(); if (S.src !== 'qr' || performance.now() - S.lastSeen > 2500) S.qrScale = Math.min(6, Math.max(.8, QR_FILL * -P.p.z * 2 * Math.tan(camera.fov * Math.PI / 360) * Math.min(camera.aspect, .62)));
-      place('qr', P.p.divideScalar(S.qrScale).add(v3.set(0, -QR_DOWN, 0).applyQuaternion(P.q)), P.q); }
-    await rest(10);
+    if (S.lock || S.found) { await wait(60); continue; }
+    const w = S.pw, k = S.vw / S.pw, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw || r.squares.good < .85 || S.lock) { await wait(40); continue; }
+    const c = r.c.map(p => [p[0] * k, p[1] * k]), H = homography(corners(.5, .5), c); S.isNew = /\/card\/?$/.test(r.text);
+    if (H) S.found = { src: 'qr', t: qrTemplate(r.text, r.squares), H, tries: 0, small: S.isNew && Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) < S.vw * .17 };
   } } catch (e) { console.warn('QR reader stopped', e); } finally { wk.terminate(); S.qrOn = false; }
 }
-function track(now, dt) {
-  if (S.proc && S.video.readyState >= 2) S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph);
-  if (S.target) {
-    // glide to the tracked pose: quick for real movement, calm for jitter
-    const move = S.pos.distanceTo(S.target.p) * 9 + S.quat.angleTo(S.target.q) * 7, k = 1 - Math.exp(-dt * Math.min(60, 10 + move * 160)); S.pos.lerp(S.target.p, k); S.quat.slerp(S.target.q, k);
-    camera.matrix.compose(S.pos, S.quat, one).multiply(CARD_FROM_SCENE).invert(); camera.matrixWorldNeedsUpdate = true;
-  }
-  const held = S.played && now - S.lastSeen < 1100 || S.seen; scene.visible = !!S.target && held; if (scene.visible) S.lostAt = now;
-  if (S.played && !held) { $('hint').textContent = 'Point back at the card or its QR code'; show('guide', true); }
+
+/* ---------- finding the whole card, when its code is too small or hidden to read ---------- */
+function onPose(world) {
+  if (S.mode !== 'ar' || !world || S.lock) return; m4.fromArray(world).decompose(v3, qt, sc); const [w, h] = S.dims, k = S.vw / S.pw;
+  const px = corners(.5, CARD_H / 2).map(([x, y]) => { const p = new THREE.Vector3((x + .5) * w, h / 2 - y * w, 0).applyQuaternion(qt).add(v3); return [(S.pw / 2 - S.focal * p.x / p.z) * k, (S.ph / 2 + S.focal * p.y / p.z) * k]; }), H = homography(corners(.5, CARD_H / 2), px);
+  if (S.cardT && H && (S.cardFails || 0) < 4) { S.found = { src: 'card', t: S.cardT, H, tries: 0 }; return; }
+  place('card', { p: new THREE.Vector3(w / 2, h / 2, 0).applyQuaternion(qt).add(v3).divideScalar(w), q: qt.clone() }, performance.now());   // a print too different to hold on to: use the finder's own answer
 }
+S.step = onPicture;
+function track(now) {
+  if (S.video.readyState >= 2 && (S.fresh || !S.video.requestVideoFrameCallback)) { S.fresh = false; onPicture(now); }
+  scene.visible = S.played && now - S.lastSeen < 800; if (scene.visible) S.lostAt = now;
+  if (S.played && !scene.visible) { $('hint').textContent = 'Point back at the card or its QR code'; show('guide', true); }
+}
+function backdrop(v) {                                        // the camera picture is drawn with the scene, so the two can never be a frame apart
+  const tex = new THREE.Texture(v); tex.generateMipmaps = false; tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.isVideoTexture = true; tex.update = () => {}; S.back?.tex.dispose();
+  const mat = new THREE.ShaderMaterial({ uniforms: { map: { value: tex }, cut: { value: new THREE.Vector2(1, 1) } }, depthTest: false, depthWrite: false, vertexShader: 'uniform vec2 cut; varying vec2 u; void main(){ u = (uv - .5) * cut + .5; gl_Position = vec4(position.xy, 0., 1.); }', fragmentShader: 'uniform sampler2D map; varying vec2 u; void main(){ gl_FragColor = vec4(texture2D(map, u).rgb, 1.); }' });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat); m.frustumCulled = false; const s = new THREE.Scene(); s.add(m); S.back = { tex, mat, scene: s, cam: new THREE.Camera(), ready: false, checks: 0 };
+  const run = S.run, next = () => { if (run !== S.run) return; S.fresh = true; v.requestVideoFrameCallback(next); }; v.requestVideoFrameCallback?.(next); fitBack();
+}
+// If a phone cannot draw the camera picture this way, the plain video underneath is shown instead.
+const onePx = new Uint8Array(4);
+function checkBack() {
+  if (++S.back.checks % 4) return; const gl = renderer.getContext(), W = gl.drawingBufferWidth, H = gl.drawingBufferHeight, d = S.pctx.getImageData(0, 0, S.pw, S.ph).data; let drawn = 0, real = 0;
+  for (const [x, y] of [[.5, .5], [.3, .35], [.7, .35], [.3, .65], [.7, .65], [.5, .2], [.5, .8]]) { gl.readPixels(W * x | 0, H * (1 - y) | 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, onePx); drawn += onePx[0] + onePx[1] + onePx[2]; const o = ((S.ph * y | 0) * S.pw + (S.pw * x | 0)) * 4; real += d[o] + d[o + 1] + d[o + 2]; }
+  if (real > 250 && drawn < real * .15) { S.backOff = true; console.warn('Camera backdrop off'); renderer.clear(); }
+}
+function fitBack() { if (S.back && S.vw) { const a = stage.clientWidth / stage.clientHeight, b = S.vw / S.vh; S.back.mat.uniforms.cut.value.set(Math.min(1, a / b), Math.min(1, b / a)); } }
+async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
+
 /* ---------- starting up: whatever the phone does, the card opens ---------- */
 const wait = ms => new Promise(r => setTimeout(r, ms)), fail = (name, msg = name) => Object.assign(new Error(msg), { name });
 const stopStream = () => { S.stream?.getTracks().forEach(t => t.stop()); S.stream = null; };
@@ -106,7 +141,7 @@ async function startCamera(run) {
   throw last;
 }
 function readPicture() {                                      // a small copy of the camera picture, for finding the code and the card
-  const v = S.video, k = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight)); S.pw = Math.round(v.videoWidth * k / 2) * 2; S.ph = Math.round(v.videoHeight * k / 2) * 2; S.vw = v.videoWidth;
+  const v = S.video, k = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight)); S.pw = Math.round(v.videoWidth * k / 2) * 2; S.ph = Math.round(v.videoHeight * k / 2) * 2; S.vw = v.videoWidth; S.vh = v.videoHeight; S.lock = S.found = null; backdrop(v);
   S.proc = Object.assign(document.createElement('canvas'), { width: S.pw, height: S.ph }); S.pctx = S.proc.getContext('2d', { willReadFrequently: true }); S.pctx.drawImage(v, 0, 0, S.pw, S.ph);
   S.focal = Math.max(S.pw, S.ph) / 2 / Math.tan(63 / 2 * Math.PI / 180); resize();     // phone main cameras see about 63 degrees along the long side
 }
@@ -118,11 +153,13 @@ async function startTracker(run) {
   c.projectionTransform = [[S.focal, 0, S.pw / 2], [0, S.focal, S.ph / 2], [0, 0, 1]]; c.projectionMatrix = c._glProjectionMatrix({ projectionTransform: c.projectionTransform, width: S.pw, height: S.ph, near: 10, far: 1e5 });
   S.dims = c.addImageTargetsFromBuffer(mind).dimensions[0]; await c.dummyRun(S.proc); if (run !== S.run || S.ctl !== c) return; c.processVideo(S.proc);
 }
-// The QR code alone opens the card, so the heavier whole-card tracker waits its turn and may fail without harm.
+// The heavy whole-card finder runs only while nothing is being followed, and may fail without harm.
 async function trackerLater(run) {
-  for (const t0 = performance.now(); run === S.run && performance.now() - t0 < 1500 && !S.played;) await wait(100);
-  while (run === S.run && S.played && performance.now() < S.toolsAt + 800) await wait(200);
-  if (run === S.run) try { await startTracker(run); } catch (e) { console.warn('Whole-card tracking is off', e); S.trackerOff = String(e?.message || e); }
+  let idle = performance.now(); while (run === S.run && S.mode === 'ar') {
+    await wait(200); const now = performance.now(); if (S.lock || S.found || now - S.lastSeen < 300) { idle = now; continue; }
+    if (now - idle < (S.played ? 2200 : 1200) || S.trackerOff) continue;
+    try { if (!S.ctl) await startTracker(run); else if (!S.ctl.processingVideo) { S.ctl.processVideo(S.proc); } } catch (e) { console.warn('Whole-card tracking is off', e); S.trackerOff = String(e?.message || e); }
+  }
 }
 async function startAR() {
   const run = S.run = (S.run || 0) + 1; note(''); S.offerCam = false; if (S.mode !== 'view') show('load', true);
@@ -130,10 +167,10 @@ async function startAR() {
   ready.then(() => wait(3500)).then(() => { if (run === S.run && S.mode === null) { S.offerCam = true; startView(run); note('Allow the camera to see the card in front of you.'); } }).catch(() => {});
   try { await startCamera(run); await ready; if (run !== S.run) return; } catch (e) { if (run === S.run && e.name !== 'Replaced') cameraOff(e, run); return; }
   document.body.classList.remove('view'); note(''); S.video.style.opacity = 1; readPicture(); S.lostAt = performance.now();
-  S.mode = 'ar'; S.played = false; S.target = null; S.seen = false; S.src = null; S.cardHits = 0; S.lastSeen = 0; S.cardAt = -1e9; scene.visible = false; S.shower.t = 9; O.down = null; if (S.print) S.print.visible = false; resize();
+  S.mode = 'ar'; S.played = false; S.target = null; S.src = null; S.lastSeen = -1e9; S.qrScale = 0; S.cardFails = 0; scene.visible = false; S.shower.t = 9; O.down = null; if (S.print) S.print.visible = false; resize();
   // turning the phone changes the picture's shape
-  S.video.onresize = () => { if (S.mode === 'ar' && S.video.videoWidth !== S.vw) { readPicture(); if (S.ctl) startTracker(S.run).catch(() => {}); } };
-  $('hint').textContent = 'Point at the card or its QR code'; show('load', false); show('guide', true); qrLoop(); trackerLater(run); darkCheck(run); makePrint().then(() => { S.print.visible = S.mode === 'view' || S.src === 'qr'; }).catch(() => {});
+  S.video.onresize = () => { if (S.mode === 'ar' && S.video.videoWidth !== S.vw) { readPicture(); if (S.ctl) dropTracker(); } };
+  $('hint').textContent = 'Point at the card or its QR code'; show('load', false); show('guide', true); qrLoop(); trackerLater(run); cardTemplate().catch(() => {}); darkCheck(run); makePrint().then(() => { S.print.visible = S.mode === 'view' || S.src === 'qr'; }).catch(() => {});
 }
 async function darkCheck(run) {
   let dark = 0; while (run === S.run && S.mode === 'ar' && !S.played) {
@@ -165,7 +202,7 @@ async function makePrint() {                                  // the printed car
 }
 async function startView(run = S.run = (S.run || 0) + 1) {
   await ready; if (run !== S.run || S.mode === 'view') return; dropTracker();
-  S.mode = 'view'; S.src = null; S.target = null; S.seen = false; S.played = false; document.body.classList.add('view'); show('guide', false); if (S.video) S.video.style.opacity = 0;
+  S.mode = 'view'; S.src = null; S.target = null; S.lock = S.found = null; S.played = false; document.body.classList.add('view'); show('guide', false); if (S.video) S.video.style.opacity = 0;
   scene.visible = true; resize(); S.dio.pose(0); show('load', false); makePrint().then(() => { S.print.visible = S.mode === 'view' || S.src === 'qr'; }).catch(() => {}); setTimeout(() => { if (S.mode === 'view') open(); }, 350);
 }
 $('retry').onclick = startAR; $('noCam').onclick = () => { S.run++; stopStream(); S.offerCam = true; startView(S.run); };
