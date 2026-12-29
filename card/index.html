@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Pixter Weddings: the card comes alive</title>
+<meta name="description" content="Point your phone at the Pixter Weddings card and watch it open.">
+<meta name="theme-color" content="#121a0c">
+<link rel="modulepreload" href="app.js"><link rel="modulepreload" href="scene.js"><link rel="modulepreload" href="lib/three.module.min.js">
+<style>
+  :root{--ink:#121a0c;--cream:#f7eeda;--gold:#dcb465}
+  *{box-sizing:border-box;margin:0}
+  html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--cream);font:400 17px/1.45 "Avenir Next",Avenir,"Segoe UI",Roboto,sans-serif;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #stage{position:fixed;inset:0;overflow:hidden}
+  #stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  body.view #stage{background:radial-gradient(90% 60% at 50% 42%,#f6ecd9,#d9c6a4)} body.view #gl{touch-action:none;cursor:grab}
+  .panel{position:fixed;inset:0;display:grid;align-content:center;justify-items:center;gap:20px;padding:32px;text-align:center;background:var(--ink);transition:opacity .5s}
+  .panel img{width:min(56vw,240px)} .panel p{max-width:30ch;text-wrap:balance}
+  .bar{width:min(48vw,200px);height:2px;background:#ffffff26;overflow:hidden} .bar i{display:block;height:100%;width:100%;background:var(--gold);transform:scaleX(0);transform-origin:0 0;transition:transform .3s}
+  button{appearance:none;font:600 17px/1 inherit;font-family:inherit;min-height:52px;padding:0 28px;border-radius:12px;border:1px solid var(--gold);background:var(--gold);color:var(--ink);cursor:pointer}
+  button.quiet{background:#121a0ccc;color:var(--cream)} button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+  .row{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+  #guide{position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;transition:opacity .35s}
+  #guide .box{position:relative;width:min(70vw,48svh);aspect-ratio:3/4;margin-bottom:9svh}
+  #guide .box i{position:absolute;width:34px;height:34px;border:3px solid var(--cream);filter:drop-shadow(0 1px 3px #0009)}
+  #guide i:nth-child(1){left:0;top:0;border-right:0;border-bottom:0}#guide i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0}#guide i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0}#guide i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0}
+  #guide p{position:absolute;left:24px;right:24px;bottom:calc(7svh + env(safe-area-inset-bottom));text-align:center;font-weight:600;text-shadow:0 1px 8px #000c;text-wrap:balance}
+  #tools{position:fixed;left:0;right:0;bottom:calc(20px + env(safe-area-inset-bottom));display:flex;justify-content:center;transition:opacity .4s}
+  @media (max-height:480px){#tools{left:auto;right:calc(20px + env(safe-area-inset-right))} #guide .box{height:58svh;width:auto;margin-bottom:14svh}}
+  .off{opacity:0!important;pointer-events:none!important;visibility:hidden;transition:opacity .4s,visibility 0s .4s!important}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="gl"></canvas></div>
+<div id="guide" class="off"><div class="box"><i></i><i></i><i></i><i></i></div><p id="hint">Fit the whole card in the frame</p></div>
+<div id="tools" class="off"><button id="replay" class="quiet">Play again</button></div>
+<div id="load" class="panel" role="status"><img src="assets/logo.webp" alt="Pixter Weddings"><div class="bar"><i id="bar"></i></div><p id="loadmsg">Allow the camera, then point it at the card.</p></div>
+<div id="stop" class="panel off"><img src="assets/logo.webp" alt="Pixter Weddings"><p id="stopmsg"></p><div class="row"><button id="retry">Turn on camera</button><button id="noCam" class="quiet">View without camera</button></div></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
