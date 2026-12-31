@@ -1,6 +1,6 @@
 // Position and tilt of a flat pattern from where its corners are in the picture, kept calm over time.
 import * as THREE from './lib/three.module.min.js';
-import { at, solve } from './plane-track.js?v=4';
+import { at, solve } from './plane-track.js?v=5';
 const v = new THREE.Vector3(), dq = new THREE.Quaternion(), ax = new THREE.Vector3(), Z = new THREE.Vector3(0, 0, 1);
 const nudge = (P, d) => { const l = Math.hypot(d[0], d[1], d[2]); dq.setFromAxisAngle(l ? ax.set(d[0] / l, d[1] / l, d[2] / l) : ax.set(1, 0, 0), l); return { q: P.q.clone().premultiply(dq).normalize(), p: new THREE.Vector3(P.p.x + d[3], P.p.y + d[4], P.p.z + d[5]) }; };
 const cost = r => r.reduce((s, x) => s + x * x, 0);

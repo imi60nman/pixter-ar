@@ -1,11 +1,11 @@
 import * as THREE from './lib/three.module.min.js';
-import { Pose, Calm } from './qr-pose.js?v=4';
-import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=4';
-import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=4';
+import { Pose, Calm } from './qr-pose.js?v=5';
+import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=5';
+import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=5';
 
 const $ = id => document.getElementById(id), show = (id, on) => $(id).classList.toggle('off', !on);
 const q = new URLSearchParams(location.search), stage = $('stage');
-const VERSION = 'v4', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
+const VERSION = 'v5', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
 const renderer = card3D();
 renderer.autoClear = false; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .02, 60); camera.matrixAutoUpdate = false;
@@ -48,8 +48,8 @@ function draw() {
 /* ---------- AR ---------- */
 const m4 = new THREE.Matrix4(), v3 = new THREE.Vector3(), qt = new THREE.Quaternion(), sc = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1), calm = new Calm(); S.calm = Calm;
 const QR_FILL = .60, QR_DOWN = .30;                           // on a lone QR code the card opens at 60% of the screen's width, a little below the code's centre
-const ON_CARD = { x: -.359, y: .4943, side: .07987 };         // where the QR code is printed on the card, in card widths from the card's centre
-const FROM_CARD = [1 / ON_CARD.side, 0, -ON_CARD.x / ON_CARD.side, 0, 1 / ON_CARD.side, -ON_CARD.y / ON_CARD.side, 0, 0, 1];
+const ON_CARD = { x: -.359, y: .4943, wfolio: 203 / 2479, github: 198 / 2479 };         // where the QR code is printed on the card, in card widths from the card's centre
+const fromCard = side => [1 / side, 0, -ON_CARD.x / side, 0, 1 / side, -ON_CARD.y / side, 0, 0, 1];
 const corners = (x, y) => [[-x, -y], [x, -y], [x, y], [-x, y]];
 
 function place(src, P, now) {                                 // P: the pattern's own position, in its own widths
@@ -64,7 +64,8 @@ function place(src, P, now) {                                 // P: the pattern'
 }
 function lock(src, t, H) { S.lock = { src, t, H, pose: new Pose(src === 'qr' ? .5 : .5, src === 'qr' ? .5 : CARD_H / 2), vel: [0, 0], miss: 0, tried: 0, born: performance.now() }; S.ctl?.stopProcessVideo?.(); }
 function wholeCard(H) {                                       // is that QR code the one printed on the card, with the card around it?
-  if (!S.cardT || !S.isNew) return null; const r = align(S.video, S.vw, S.vh, mul(H, FROM_CARD), S.cardT, { near: [ON_CARD.x, ON_CARD.y, .3, .6, 1] }); return r.corr > .6 && r.cover > .3 ? r.H : null;
+  if (!S.cardT || !S.codeSide) return null; const r = align(S.video, S.vw, S.vh, mul(H, fromCard(S.codeSide)), S.cardT, { near: [ON_CARD.x, ON_CARD.y, .3, .6, 1] }); if (r.cover > .3) S.lock.tried++;   // too little of the card in view says nothing yet, so it does not count as a try
+  return r.corr > .6 && r.cover > .3 ? r.H : null;
 }
 function onPicture(now) {                                     // a new camera picture: find the pattern in it and draw both together
   const v = S.video; S.back.tex.needsUpdate = true; S.back.ready = true; S.onframe?.(v); if (S.ctl?.processingVideo) S.pctx.drawImage(v, 0, 0, S.pw, S.ph);
@@ -73,7 +74,7 @@ function onPicture(now) {                                     // a new camera pi
   const c0 = at(L.H, 0, 0), guess = mul([1, 0, L.vel[0], 0, 1, L.vel[1], 0, 0, 1], L.H), r = align(v, S.vw, S.vh, guess, L.t, { wide: L.miss > 0, lite: S.lite });
   if (r.corr < .5 || r.cover < .15) { L.vel = [0, 0]; if (++L.miss > 10) S.lock = null; return; }
   const c1 = at(r.H, 0, 0); S.ms = (S.ms || 0) * .95 + (performance.now() - t0) * .05; if (S.ms > 15) S.lite = true; L.vel = L.miss ? [0, 0] : [(c1[0] - c0[0]) * .8, (c1[1] - c0[1]) * .8]; L.miss = 0; L.H = r.H; S.corr = r.corr;
-  if (L.src === 'qr' && S.isNew && L.tried < 12 && now - (L.at || 0) > (S.played ? 350 : 90)) { L.at = now; L.tried++; const H = wholeCard(r.H); if (H) { lock('card', S.cardT, H); return; } }
+  if (L.src === 'qr' && S.codeSide && L.tried < 20 && now - (L.at || 0) > (S.played ? 350 : 90)) { L.at = now; const H = wholeCard(r.H); if (H) { lock('card', S.cardT, H); return; } }
   if (L.src === 'qr' && L.small && S.src !== 'qr' && now - L.born < 900) return;    // a small code is probably on a card: give that a moment
   const P = L.pose.update(L.H, S.focal * S.vw / S.pw, S.vw, S.vh); if (P && P.err < .03) place(L.src, P, now);
 }
@@ -85,12 +86,12 @@ function qrTemplate(text, { n, bits }) {
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (bits[y * n + x]) g.fillRect((x + q) * k, (y + q) * k, k, k); return templates[text] = makeTemplate(c, .5 + q / n, .5 + q / n);
 }
 async function qrLoop() {
-  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=4'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
+  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=5'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
   try { while (S.mode === 'ar') {
     if (S.lock || S.found) { await wait(60); continue; }
     const w = S.pw, k = S.vw / S.pw, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw || r.squares.good < .85 || S.lock) { await wait(40); continue; }
-    const c = r.c.map(p => [p[0] * k, p[1] * k]), H = homography(corners(.5, .5), c); S.isNew = /\/card\/?$/.test(r.text);
-    if (H) S.found = { src: 'qr', t: qrTemplate(r.text, r.squares), H, tries: 0, small: S.isNew && Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) < S.vw * .17 };
+    const c = r.c.map(p => [p[0] * k, p[1] * k]), H = homography(corners(.5, .5), c); S.codeSide = /wfolio\.pro\/pixter-ar\/?$/.test(r.text) ? ON_CARD.wfolio : /\/card\/?$/.test(r.text) ? ON_CARD.github : 0;
+    if (H) S.found = { src: 'qr', t: qrTemplate(r.text, r.squares), H, tries: 0, small: S.codeSide && Math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) < S.vw * .17 };
   } } catch (e) { console.warn('QR reader stopped', e); } finally { wk.terminate(); S.qrOn = false; }
 }
 
@@ -121,7 +122,7 @@ function checkBack() {
   if (real > 250 && drawn < real * .15) { S.backOff = true; console.warn('Camera backdrop off'); renderer.clear(); }
 }
 function fitBack() { if (S.back && S.vw) { const a = stage.clientWidth / stage.clientHeight, b = S.vw / S.vh; S.back.mat.uniforms.cut.value.set(Math.min(1, a / b), Math.min(1, b / a)); } }
-async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
+async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg?v=5'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
 
 /* ---------- starting up: whatever the phone does, the card opens ---------- */
 const wait = ms => new Promise(r => setTimeout(r, ms)), fail = (name, msg = name) => Object.assign(new Error(msg), { name });
@@ -197,7 +198,7 @@ $('gl').addEventListener('pointerdown', e => { if (S.mode === 'view') { O.down =
 $('gl').addEventListener('pointermove', e => { if (O.down) { O.ty = Math.max(-1.35, Math.min(1.35, O.down[2] - (e.clientX - O.down[0]) * .006)); O.tp = Math.max(.05, Math.min(1.45, O.down[3] + (e.clientY - O.down[1]) * .005)); O.idle = -4; } });
 addEventListener('pointerup', () => O.down = null); addEventListener('pointercancel', () => O.down = null);
 async function makePrint() {                                  // the printed card itself, for when there is no real one under the scene
-  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg?v=5'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   S.print = new THREE.Mesh(new THREE.BoxGeometry(1, .008, CARD_H), [0, 0, 1, 0, 0, 0].map(i => new THREE.MeshBasicMaterial(i ? { map: t } : { color: '#cdbb9b' }))); S.print.position.set(0, -.0045, CARD_H / 2 - HINGE); S.dio.group.add(S.print);
 }
 async function startView(run = S.run = (S.run || 0) + 1) {

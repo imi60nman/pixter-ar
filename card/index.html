@@ -6,7 +6,7 @@
 <title>Pixter Weddings: the card comes alive</title>
 <meta name="description" content="Point your phone at the Pixter Weddings card and watch it open.">
 <meta name="theme-color" content="#efe4cf">
-<link rel="modulepreload" href="app.js?v=4"><link rel="modulepreload" href="scene.js?v=4"><link rel="modulepreload" href="lib/three.module.min.js">
+<link rel="modulepreload" href="app.js?v=5"><link rel="modulepreload" href="scene.js?v=5"><link rel="modulepreload" href="lib/three.module.min.js">
 <style>
   :root{--ink:#121a0c;--cream:#f7eeda;--gold:#dcb465}
   *{box-sizing:border-box;margin:0}
@@ -37,13 +37,13 @@
 <div id="stage"><canvas id="gl"></canvas></div>
 <div id="guide" class="off"><div class="box"><i></i><i></i><i></i><i></i></div><p id="hint">Point at the card or its QR code</p></div>
 <div id="tools" class="off"><button id="retry" class="off">Turn on camera</button><button id="noCam" class="quiet off">Open without scanning</button><button id="replay" class="quiet off">Play again</button></div>
-<div id="load" class="panel" role="status"><img src="assets/card.jpg" alt="Pixter Weddings card"><div class="bar"><i id="bar"></i></div><p id="loadmsg">Opening your card. Tap Allow if your phone asks for the camera.</p></div>
+<div id="load" class="panel" role="status"><img src="assets/card.jpg?v=5" alt="Pixter Weddings card"><div class="bar"><i id="bar"></i></div><p id="loadmsg">Opening your card. Tap Allow if your phone asks for the camera.</p></div>
 <p id="note" class="off" role="status"></p>
 <script>
 // Plain script on purpose: it still speaks up when the browser cannot run the page itself.
-function stuck(msg, code) { var l = document.getElementById('load'), m = document.getElementById('loadmsg'); l.className = 'panel'; m.textContent = msg + ' (v4 ' + code + ')'; }
+function stuck(msg, code) { var l = document.getElementById('load'), m = document.getElementById('loadmsg'); l.className = 'panel'; m.textContent = msg + ' (v5 ' + code + ')'; }
 setTimeout(function () { if (!window.__ar) stuck('This browser could not open the card. Copy the link and open it in Chrome.', 'start'); }, 12000);
 </script>
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 </body>
 </html>
