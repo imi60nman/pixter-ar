@@ -8,7 +8,9 @@ export const DEPTH = { garden: 0, veil: .075, tagline: .10, logo: .125, arch: .1
 
 // The film: when things happen, in seconds. SHOW is how long the open card is shown before the butterfly leaves for "Cinematic Films".
 const SHOW = 6, OPENED = 2.7, LEAVE = OPENED + SHOW, LAND = LEAVE + 1.6, FOLD = LAND + .8, FOLD_FOR = 2.3, LEAP = FOLD + .35, GROW = FOLD + 1.95, GROW_FOR = 1.35, LIT = GROW + GROW_FOR + .1;
-export const FILM_AT = LIT + .4;
+const SKIP = .6;                                            // nothing shows before this moment, so playing starts here
+export const FILM_AT = 14;                                  // when the film starts, in seconds after the card starts opening. The song is cut to this (build/make_song.py), so keep it at 14; the screen is lit just before
+if (LIT - SKIP > FILM_AT) console.warn('The TV lights up after the film starts: shorten SHOW or recut the song');
 const TV = { w: 1.09, h: .69, screen: 1.0, legs: .075, z: .54, size: .87 };      // the paper TV. `size` scales all of it: at .87 it is just narrower than the card, so it fits a phone screen that the card fits
 
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -101,29 +103,6 @@ const tint = () => new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
 const PETALS = ['#fffaf0', '#fff4e4', '#ffe3dc', '#f9c9c4', '#fffaf0', '#d5343b', '#f6b95a'], LEAVES = ['#5d7f2c', '#7c9a3d', '#466a22', '#93ad4f'];
 const lights = () => { const h = new THREE.HemisphereLight(0xffffff, 0xd9c9a8, 2.1), d = new THREE.DirectionalLight(0xfff3dc, 1.9); d.position.set(-.55, 1.7, 1.5); return [h, d]; };
 
-/* ---------- opening transition: a full-screen shower of flowers, in front of everything ---------- */
-export class FlowerShower {
-  constructor() {
-    this.scene = new THREE.Scene(); this.scene.add(...lights()); this.cam = new THREE.PerspectiveCamera(50, 1, .1, 20); this.o = new THREE.Object3D(); this.sets = [];
-    const add = (geo, mat, n, size, colors) => { const m = new THREE.InstancedMesh(geo, mat, n); m.frustumCulled = false; this.scene.add(m); const a = [];
-      for (let i = 0; i < n; i++) { const z = -rnd(2.2, 5); a.push({ x: rnd(-1.15, 1.15), z, delay: rnd(0, 1) * .55 + rnd(0, 1) * .55, dur: rnd(1.25, 1.75), s: rnd(...size), rx: rnd(0, 6), ry: rnd(0, 6), rz: rnd(0, 6), wx: rnd(-3, 3), wy: rnd(-3, 3), wz: rnd(-1.6, 1.6), sway: rnd(.03, .16), ph: rnd(0, 6) }); if (colors) m.setColorAt(i, new THREE.Color(colors[Math.floor(rnd(0, colors.length))])); }
-      this.sets.push({ m, a, flat: geo !== GEO.petal }); };
-    add(GEO.jasmine, vtx(), 235, [.13, .29]); add(GEO.rose, vtx(), 84, [.12, .25]); add(GEO.petal, tint(), 340, [.13, .32], PETALS);
-    this.t = 99;
-  }
-  play() { this.t = 0; }
-  get active() { return this.t < 3; }
-  update(dt, aspect) {
-    if (!this.active) return; this.t += dt; this.cam.aspect = aspect; this.cam.updateProjectionMatrix(); const k = Math.tan(25 * Math.PI / 180), o = this.o;
-    for (const { m, a, flat } of this.sets) { a.forEach((p, i) => {
-      const u = (this.t - p.delay) / p.dur, hh = -p.z * k, hw = hh * Math.max(aspect, .55), s = p.s * (.75 + .25 * Math.min(aspect, 1.6));
-      if (u <= 0 || u >= 1) o.scale.setScalar(0); else o.scale.setScalar(s);
-      const f = u * .75 + u * u * .25; o.position.set(p.x * hw + Math.sin(this.t * 2 + p.ph) * p.sway * hw, hh + s * 1.2 - f * (2 * hh + s * 2.4), p.z);
-      flat ? o.rotation.set(p.wx * .22 * this.t + (p.rx - 3) * .18, p.wy * .22 * this.t + (p.ry - 3) * .18, p.rz + p.wz * this.t) : o.rotation.set(p.rx + p.wx * this.t, p.ry + p.wy * this.t, p.rz + p.wz * this.t);
-      o.updateMatrix(); m.setMatrixAt(i, o.matrix); }); m.instanceMatrix.needsUpdate = true; }
-  }
-}
-
 /* ---------- the diorama ---------- */
 export class Diorama {
   constructor(T, { preview = false } = {}) {
@@ -139,7 +118,7 @@ export class Diorama {
 
     // back wall + arch open together like the cover of a card
     const wall = this.wall = new THREE.Group(); G.add(wall);
-    const box = new THREE.Mesh(new THREE.BoxGeometry(1, WALL_H, .012), [0, 0, 0, 0, 1, 2].map(i => i === 1 ? new THREE.MeshBasicMaterial({ map: T.garden }) : new THREE.MeshLambertMaterial(i ? { map: coverTexture(T.logo.image) } : { color: '#c9a25a' }))); box.receiveShadow = true; box.position.set(0, WALL_H / 2, -.006); wall.add(box);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, WALL_H, .012), [0, 0, 0, 0, 1, 2].map(i => i === 1 ? new THREE.MeshBasicMaterial({ map: T.garden }) : new THREE.MeshLambertMaterial(i ? { map: coverTexture(T.logo.image) } : { color: '#c9a25a' }))); box.receiveShadow = true; box.position.set(0, WALL_H / 2, -.006); wall.add(box); this.cover = box.material; for (const m of this.cover) m.transparent = true;
     const ws = new THREE.Mesh(new THREE.PlaneGeometry(1, WALL_H), new THREE.ShadowMaterial({ opacity: .36, depthWrite: false })); ws.position.set(0, WALL_H / 2, .002); ws.receiveShadow = true; ws.renderOrder = 3; wall.add(ws);
     const pts = archPoints(), sh = new THREE.Shape(); [[.5, 0], [.5, WALL_H], [-.5, WALL_H], [-.5, 0]].forEach(([x, y], i) => sh[i ? 'lineTo' : 'moveTo'](x, y)); [...pts].reverse().forEach(([x, y]) => sh.lineTo(x, y));
     const ag = new THREE.ExtrudeGeometry(sh, { depth: .022, bevelEnabled: false, curveSegments: 1 }), uv = ag.attributes.uv, ap = ag.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, ap.getX(i) + .5, ap.getY(i) / WALL_H);
@@ -211,19 +190,19 @@ export class Diorama {
   update(dt) { this.t += dt; this.pose(this.t); }
   /** whole opening as a function of time, so it can be replayed or checked at any moment */
   pose(t) {
-    t = Math.max(0, t - .4);                                // the flowers get a head start, then the card opens behind them
+    t += SKIP;
     const now = t, fold = inOut(seg(t, FOLD, FOLD_FOR)), folding = t > FOLD, hero = seg(t, LEAP, .8), grow = seg(t, GROW, GROW_FOR);
     if (folding) t = mix(4.8, .86, fold);                   // folding is the opening played backwards; whatever only sways or drifts keeps using `now`
     const D = DEPTH, g = this.group; const lean = this.lean; this.shadowsDirty = now < 5 || (now > LEAVE && now < LIT + .5) || Math.abs(lean - this.leanDrawn) > .01; if (this.shadowsDirty) this.leanDrawn = lean;
     this.floorMat.opacity = seg(t, .75, .35);
-    // cover lifts up from the card
-    const w = seg(t, .85, 1.35); this.wall.visible = t > .8; this.wall.rotation.x = (1 - outBack(inOut(w), .9)) * Math.PI / 2 * .985 - lean * inOut(w); this.wall.position.y = .012 * (1 - w);
+    // the closed cover appears, then lifts up from the card
+    const w = seg(t, .85, 1.35); this.wall.visible = t > SKIP; const lid = inOut(seg(t, SKIP, .24)); for (const m of this.cover) m.opacity = lid; for (const o of [this.arch, this.veil, this.tag, this.logo]) o.visible = t > .85; this.wall.rotation.x = (1 - outBack(inOut(w), .9)) * Math.PI / 2 * .985 - lean * inOut(w); this.wall.position.y = .012 * (1 - w);
     // layers slide apart: this is what gives the depth
     const s = (z, a, d = .9) => z * outBack(seg(t, a, d), 1.1);
     this.arch.position.z = .003 + s(D.arch, 1.7); this.veil.position.z = .004 + s(D.veil, 1.75); this.tag.position.z = .005 + s(D.tagline, 1.9); this.logo.position.z = .006 + s(D.logo, 1.9);
     this.logo.userData.mesh.userData.reveal.value = inOut(seg(t, 2.5, .9)); this.tag.userData.mesh.userData.reveal.value = inOut(seg(t, 2.95, .9));
     // couple: starts lying exactly on its printed place, then stands up and steps back
-    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .8; this.couple.rotation.x = -(1 - c) * Math.PI / 2 - lean * clamp(c); this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs); if (folding) this.couple.scale.z = clamp((t - .95) / .6, .02);   // flat again before the cover comes down on it
+    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .85; this.couple.rotation.x = -(1 - c) * Math.PI / 2 - lean * clamp(c); this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs); if (folding) this.couple.scale.z = clamp((t - .95) / .6, .02);   // flat again before the cover comes down on it
     const rise = (o, a, z, d = .8) => { const k = seg(t, a, d); o.visible = k > 0; o.position.z = z; o.rotation.x = -lean; o.scale.set(1, Math.max(.001, outBack(k, 1.5)), 1); };
     rise(this.flR, 2.2, D.flowersR); rise(this.flL, 2.3, D.flowersL);
     this.icons.forEach((o, i) => { const k = seg(t, 2.75 + i * .13, .7); o.visible = k > 0; o.rotation.x = -Math.PI / 2 + (Math.PI / 2 - .34 - lean * .55) * outBack(k, 1.7); o.scale.setScalar(folding ? Math.max(.001, Math.min(1, k * 5)) : 1); });

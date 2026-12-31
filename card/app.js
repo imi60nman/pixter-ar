@@ -1,15 +1,15 @@
 import * as THREE from './lib/three.module.min.js';
-import { Pose, Calm } from './qr-pose.js?v=6';
-import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=6';
-import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=6';
+import { Pose, Calm } from './qr-pose.js?v=7';
+import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=7';
+import { Diorama, loadTextures, CARD_H, HINGE } from './scene.js?v=7';
 
 const $ = id => document.getElementById(id), show = (id, on) => $(id).classList.toggle('off', !on);
 const q = new URLSearchParams(location.search), stage = $('stage');
-const VERSION = 'v6', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
+const VERSION = 'v7', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
 const renderer = card3D();
 renderer.autoClear = false; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .02, 60); camera.matrixAutoUpdate = false;
-const S = { mode: null, dio: null, shower: null, seen: false, lastSeen: 0, played: false, target: null, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), video: null };
+const S = { mode: null, dio: null, seen: false, lastSeen: 0, played: false, target: null, pos: new THREE.Vector3(), quat: new THREE.Quaternion(), video: null };
 window.__ar = S; S.camera = camera; S.renderer = renderer;
 
 /* card space (x right, y up the card, z out of it) <- scene space (y out of the card, z towards the reader) */
@@ -28,13 +28,14 @@ addEventListener('resize', resize);
 const LEAN_FROM = 48 * Math.PI / 180, LEAN_MAX = 46 * Math.PI / 180, eye = new THREE.Vector3();
 function lean(dt) { eye.setFromMatrixPosition(camera.matrix); const up = Math.atan2(eye.y - .3, Math.hypot(eye.x, eye.z - .4)), to = Math.min(LEAN_MAX, Math.max(0, (up - LEAN_FROM) * 1.1)); S.dio.lean += (to - S.dio.lean) * (1 - Math.exp(-dt * 5)); }
 
-function open() { rewindFilm(); S.played = true; S.dio.play(); S.shower.play(); show('guide', false); S.toolsAt = performance.now() + 5200; loadFilm(); }
+function open() { rewindFilm(); S.played = true; S.dio.play(); show('guide', false); S.toolsAt = performance.now() + 4200; loadFilm(); }
 $('replay').onclick = () => open();
 
-/* ---------- the film on the paper TV ---------- */
-// It starts without sound, because phones only allow sound after a tap. A phone that will not start it at all gets a "Play film" button.
-const film = { v: null, on: false, sound: false, blocked: false };
-S.film = film;
+/* ---------- the song and the film ---------- */
+// The song starts as the card opens and runs on into the film, so it has its own player and the film itself is always silent.
+// Phones that refuse sound before a touch get it from the first tap anywhere. A phone that will not start the film shows "Play film".
+const film = { v: null, on: false, blocked: false }, song = { on: true, buf: null, src: null, ctx: null, asked: 0 }, LOOP = [14.8, 44.8];       // LOOP: the film's part of song.m4a, see build/make_song.py
+S.film = film; S.song = song;
 function loadFilm() {
   if (film.v) return; const v = film.v = document.createElement('video'); v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.preload = 'auto'; v.src = 'assets/showreel.mp4?v=6';
   v.style.cssText = 'width:2px;height:2px;inset:auto auto 0 0;opacity:.01;pointer-events:none'; stage.prepend(v);        // some phones only decode a video that is part of the page
@@ -42,28 +43,52 @@ function loadFilm() {
   new THREE.TextureLoader().loadAsync('assets/showreel.jpg?v=6').then(t => { t.colorSpace = THREE.SRGBColorSpace; if (!film.shown) S.dio.setPicture(t); }).catch(() => {});
   v.play().then(() => { if (!film.on) { v.pause(); v.currentTime = 0; } }).catch(() => {});                              // a silent moment of play makes phones fetch it ahead of time
 }
-function rewindFilm() { const v = film.v; film.on = false; if (v) { v.pause(); v.currentTime = 0; } }
-function playFilm() { const v = film.v; v.muted = !film.sound; v.play().then(() => { film.blocked = false; }).catch(e => { if (e.name === 'AbortError') return; if (film.sound) { film.sound = false; playFilm(); } else film.blocked = true; }); }
+function rewindFilm() { const v = film.v; film.on = false; if (v) { v.pause(); v.currentTime = 0; v.playbackRate = 1; } stopSong(); }
+function playFilm() { film.v.play().then(() => { film.blocked = false; }).catch(e => { if (e.name !== 'AbortError') film.blocked = true; }); }
 function runFilm() {
   const v = film.v; if (!v) return; const on = S.dio.filmOn && scene.visible && !document.hidden;
   if (on !== film.on) { film.on = on; on ? playFilm() : v.pause(); }
   if (on && !film.shown && v.currentTime > 0 && v.readyState >= 2) { film.shown = true; S.dio.setPicture(film.tex); }
 }
-$('sound').onclick = () => { if (film.blocked) film.sound = true; else film.sound = !film.sound; playFilm(); };
+function loadSong() {
+  const A = window.AudioContext || window.webkitAudioContext; if (!A) return;
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* older phones */ }          // heard on an iPhone even in silent mode, like any video
+  song.ctx = new A(); fetch('assets/song.m4a?v=7').then(r => { if (!r.ok) throw new Error('song ' + r.status); return r.arrayBuffer(); }).then(b => new Promise((ok, no) => song.ctx.decodeAudioData(b, ok, no))).then(b => { song.buf = b; }).catch(e => console.warn('No song', e));
+}
+const wake = () => { if (song.ctx && song.ctx.state !== 'running') song.ctx.resume().catch(() => {}); };
+const songAt = () => { let p = song.from + (song.ctx.currentTime - song.t0) ; if (p > LOOP[1]) p = LOOP[0] + (p - LOOP[0]) % (LOOP[1] - LOOP[0]); return p; };
+function stopSong() { const n = song.src; if (!n) return; song.src = null; const t = song.ctx.currentTime; n.gain.gain.cancelScheduledValues(t); n.gain.gain.setTargetAtTime(0, t, .05); try { n.stop(t + .3); } catch (e) { /* already over */ } }
+function startSong(at) {
+  stopSong(); const c = song.ctx, n = c.createBufferSource(), g = c.createGain(), t = c.currentTime + .02; n.buffer = song.buf; n.loop = true; n.loopStart = LOOP[0]; n.loopEnd = LOOP[1]; n.connect(g); g.connect(c.destination); n.gain = g;
+  g.gain.setValueAtTime(at < .3 ? .9 : 0, t); if (at >= .3) g.gain.linearRampToValueAtTime(.9, t + .35); n.start(t, at); song.src = n; song.from = at; song.t0 = t;
+}
+const quiet = () => song.on && !!song.ctx && song.ctx.state !== 'running';                                             // wanted, but the phone is waiting for a touch
+function runSong(now) {
+  if (!song.ctx) return; if (quiet() && S.played && now - song.asked > 1000) { song.asked = now; wake(); }
+  const want = song.on && !!song.buf && song.ctx.state === 'running' && S.played && scene.visible && !document.hidden && S.freeze === undefined; if (!want) return stopSong();
+  const v = film.v, running = film.on && film.shown && !v.paused && v.readyState >= 3, at = running ? 14 + v.currentTime : Math.min(S.dio.t, 43); if (!song.src) return startSong(at);
+  if (running) { const d = songAt() - at, off = ((d + 15) % 30 + 30) % 30 - 15; if (Math.abs(off) > 1) startSong(at); else if (now - (film.tuned || 0) > 700) { film.tuned = now; const r = Math.abs(off) < (v.playbackRate === 1 ? .08 : .03) ? 1 : off > 0 ? 1.06 : .94; if (r !== v.playbackRate) v.playbackRate = r; } }      // the silent film follows the song, never the other way round
+}
+function clock(dt) {                                          // the opening keeps time with the song, also on a slow phone
+  if (!song.src || S.dio.t >= 14) return dt; const off = songAt() - (S.dio.t + dt); return Math.abs(off) > 1.5 ? (startSong(S.dio.t), dt) : Math.max(dt * .5, dt + Math.max(-.02, Math.min(.05, off * .3)));
+}
+for (const e of ['pointerup', 'touchend', 'keydown']) addEventListener(e, ev => { if (ev.target?.id === 'sound') return; if (quiet()) wake(); if (film.blocked) playFilm(); }, { capture: true, passive: true });
+$('sound').onclick = () => { if (film.blocked) { song.on = true; playFilm(); } else if (!quiet()) song.on = !song.on; if (song.on) wake(); };
+loadSong();
 
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!S.dio) return;
   if (S.mode === 'ar') track(now); else if (S.mode === 'view') orbit(dt); if (S.mode && scene.visible) lean(dt);
-  if (S.freeze !== undefined) { S.dio.pose(S.freeze); S.shower.t = S.freeze - 1e-4; S.shower.update(1e-4, camera.aspect); } else { if (S.played && scene.visible) S.dio.update(dt); S.shower.update(dt, camera.aspect); }
-  runFilm();
-  const again = !!S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible), cam = S.mode === 'view' && !!S.offerCam && again, skip = S.mode === 'ar' && !scene.visible && now - S.lostAt > 9000, tv = again && film.on, key = `${again}${cam}${skip}${tv}${film.sound}${film.blocked}`;
-  if (key !== S.tools) { S.tools = key; show('replay', again); show('retry', cam); show('noCam', skip); show('sound', tv); $('sound').textContent = film.blocked ? 'Play film' : film.sound ? 'Sound off' : 'Sound on'; show('tools', again || skip); }
+  if (S.freeze !== undefined) { S.dio.pose(S.freeze); } else if (S.played && scene.visible) S.dio.update(clock(dt));
+  runFilm(); runSong(now);
+  const again = !!S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible), cam = S.mode === 'view' && !!S.offerCam && again, skip = S.mode === 'ar' && !scene.visible && now - S.lostAt > 9000, mute = quiet(), tv = again || (S.played && scene.visible && (mute || film.blocked)), key = `${again}${cam}${skip}${tv}${song.on}${mute}${film.blocked}`;
+  if (key !== S.tools) { S.tools = key; show('replay', again); show('retry', cam); show('noCam', skip); show('sound', tv); $('sound').textContent = film.blocked ? 'Play film' : mute ? 'Tap for sound' : song.on ? 'Sound off' : 'Sound on'; show('tools', again || skip || tv); }
   draw();
 }
 function draw() {
   if (S.dio.shadowsDirty || S.freeze !== undefined) renderer.shadowMap.needsUpdate = true;
-  renderer.clear(); if (S.mode === 'ar' && S.back?.ready && !S.backOff) { renderer.render(S.back.scene, S.back.cam); if (S.back.checks < 12) checkBack(); } if (scene.visible) renderer.render(scene, camera); if (S.shower.active) { renderer.clearDepth(); renderer.render(S.shower.scene, S.shower.cam); }
+  renderer.clear(); if (S.mode === 'ar' && S.back?.ready && !S.backOff) { renderer.render(S.back.scene, S.back.cam); if (S.back.checks < 12) checkBack(); } if (scene.visible) renderer.render(scene, camera);
 }
 
 /* ---------- AR ---------- */
@@ -107,7 +132,7 @@ function qrTemplate(text, { n, bits }) {
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (bits[y * n + x]) g.fillRect((x + q) * k, (y + q) * k, k, k); return templates[text] = makeTemplate(c, .5 + q / n, .5 + q / n);
 }
 async function qrLoop() {
-  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=6'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
+  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=7'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
   try { while (S.mode === 'ar') {
     if (S.lock || S.found) { await wait(60); continue; }
     const w = S.pw, k = S.vw / S.pw, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw || r.squares.good < .85 || S.lock) { await wait(40); continue; }
@@ -143,7 +168,7 @@ function checkBack() {
   if (real > 250 && drawn < real * .15) { S.backOff = true; console.warn('Camera backdrop off'); renderer.clear(); }
 }
 function fitBack() { if (S.back && S.vw) { const a = stage.clientWidth / stage.clientHeight, b = S.vw / S.vh; S.back.mat.uniforms.cut.value.set(Math.min(1, a / b), Math.min(1, b / a)); } }
-async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg?v=6'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
+async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg?v=7'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
 
 /* ---------- starting up: whatever the phone does, the card opens ---------- */
 const wait = ms => new Promise(r => setTimeout(r, ms)), fail = (name, msg = name) => Object.assign(new Error(msg), { name });
@@ -189,7 +214,7 @@ async function startAR() {
   ready.then(() => wait(3500)).then(() => { if (run === S.run && S.mode === null) { S.offerCam = true; startView(run); note('Allow the camera to see the card in front of you.'); } }).catch(() => {});
   try { await startCamera(run); await ready; if (run !== S.run) return; } catch (e) { if (run === S.run && e.name !== 'Replaced') cameraOff(e, run); return; }
   document.body.classList.remove('view'); note(''); S.video.style.opacity = 1; readPicture(); S.lostAt = performance.now();
-  S.mode = 'ar'; S.played = false; S.target = null; S.src = null; S.lastSeen = -1e9; S.qrScale = 0; S.cardFails = 0; scene.visible = false; S.shower.t = 9; O.down = null; if (S.print) S.print.visible = false; resize();
+  S.mode = 'ar'; S.played = false; S.target = null; S.src = null; S.lastSeen = -1e9; S.qrScale = 0; S.cardFails = 0; scene.visible = false; O.down = null; if (S.print) S.print.visible = false; resize();
   // turning the phone changes the picture's shape
   S.video.onresize = () => { if (S.mode === 'ar' && S.video.videoWidth !== S.vw) { readPicture(); if (S.ctl) dropTracker(); } };
   $('hint').textContent = 'Point at the card or its QR code'; show('load', false); show('guide', true); qrLoop(); trackerLater(run); cardTemplate().catch(() => {}); darkCheck(run); makePrint().then(() => { S.print.visible = S.mode === 'view' || S.src === 'qr'; }).catch(() => {});
@@ -219,7 +244,7 @@ $('gl').addEventListener('pointerdown', e => { if (S.mode === 'view') { O.down =
 $('gl').addEventListener('pointermove', e => { if (O.down) { O.ty = Math.max(-1.35, Math.min(1.35, O.down[2] - (e.clientX - O.down[0]) * .006)); O.tp = Math.max(.05, Math.min(1.45, O.down[3] + (e.clientY - O.down[1]) * .005)); O.idle = -4; } });
 addEventListener('pointerup', () => O.down = null); addEventListener('pointercancel', () => O.down = null);
 async function makePrint() {                                  // the printed card itself, for when there is no real one under the scene
-  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg?v=6'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg?v=7'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   S.print = new THREE.Mesh(new THREE.BoxGeometry(1, .008, CARD_H), [0, 0, 1, 0, 0, 0].map(i => new THREE.MeshBasicMaterial(i ? { map: t } : { color: '#cdbb9b' }))); S.print.position.set(0, -.0045, CARD_H / 2 - HINGE); S.dio.group.add(S.print);
 }
 async function startView(run = S.run = (S.run || 0) + 1) {
@@ -230,6 +255,6 @@ async function startView(run = S.run = (S.run || 0) + 1) {
 $('retry').onclick = startAR; $('noCam').onclick = () => { S.run++; stopStream(); S.offerCam = true; startView(S.run); };
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.mode === 'ar' && S.stream?.getTracks().some(t => t.readyState === 'ended')) { S.mode = null; startAR(); } });
 S.lib = import('./lib/controller-mGt1s8dJ.js'); S.mind = fetch('card.mind').then(r => { if (!r.ok) throw new Error('card.mind ' + r.status); return r.arrayBuffer(); }); S.lib.catch(() => {}); S.mind.catch(() => {});
-const ready = loadTextures(p => $('bar').style.transform = `scaleX(${p})`).then(T => { S.dio = new Diorama(T); S.dio.group.visible = true; S.shower = new FlowerShower(); scene.add(S.dio.group); scene.visible = false; resize(); requestAnimationFrame(frame); });
+const ready = loadTextures(p => $('bar').style.transform = `scaleX(${p})`).then(T => { S.dio = new Diorama(T); S.dio.group.visible = true; scene.add(S.dio.group); scene.visible = false; resize(); requestAnimationFrame(frame); });
 ready.catch(e => { console.error(e); stuck('The card did not load. Check your connection, then reload the page.', 'files'); });
 q.has('view') ? startView() : startAR();
