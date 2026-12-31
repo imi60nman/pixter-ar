@@ -6,11 +6,18 @@ const WALL_H = 1.18;
 // Distance of every layer from the garden wall. This is the 3D spacing: change it here.
 export const DEPTH = { garden: 0, veil: .075, tagline: .10, logo: .125, arch: .17, love: .27, couple: .38, flowersR: .52, flowersL: .56, blooms: .60, icons: .965 };
 
+// The film: when things happen, in seconds. SHOW is how long the open card is shown before the butterfly leaves for "Cinematic Films".
+const SHOW = 6, OPENED = 2.7, LEAVE = OPENED + SHOW, LAND = LEAVE + 1.6, FOLD = LAND + .8, FOLD_FOR = 2.3, LEAP = FOLD + .35, GROW = FOLD + 1.95, GROW_FOR = 1.35, LIT = GROW + GROW_FOR + .1;
+export const FILM_AT = LIT + .4;
+const TV = { w: 1.09, h: .69, screen: 1.0, legs: .075, z: .54, size: .87 };      // the paper TV. `size` scales all of it: at .87 it is just narrower than the card, so it fits a phone screen that the card fits
+
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const seg = (t, a, d) => clamp((t - a) / d);
 const outCubic = x => 1 - (1 - x) ** 3, inOut = x => x * x * (3 - 2 * x);
 const outBack = (x, s = 1.2) => 1 + (s + 1) * (x - 1) ** 3 + s * (x - 1) ** 2;
 let seed = 7; const rnd = (a = 0, b = 1) => { seed = (seed * 16807) % 2147483647; return a + (b - a) * (seed / 2147483647); };
+
+const mix = (a, b, k) => a + (b - a) * k;
 
 export async function loadTextures(onProgress = () => {}) {
   const names = ['garden.jpg', 'floor.jpg', 'couple.webp', 'flowers.webp', 'veil_top.webp', 'logo.webp', 'tagline.webp', 'love.webp', 'icon1.webp', 'icon2.webp', 'icon3.webp', 'icon4.webp'];
@@ -52,6 +59,17 @@ function archTexture(pts) {
   g.strokeStyle = '#c0913f'; g.lineWidth = 4; g.strokeRect(17, 17, W - 34, H + 40); g.lineWidth = 1.6; g.strokeRect(27, 27, W - 54, H + 40);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
+
+/* ---------- the closed cover and the paper TV ---------- */
+function paper(g, w, h, top = '#fbf3e4', low = '#ecdcc2') { const b = g.createLinearGradient(0, 0, 0, h); b.addColorStop(0, top); b.addColorStop(1, low); g.fillStyle = b; g.fillRect(0, 0, w, h); for (let i = 0; i < 5000; i++) { g.fillStyle = `rgba(120,88,40,${Math.random() * .05})`; g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1); } }
+function goldLogo(img, w) { const c = document.createElement('canvas'); c.width = w; c.height = Math.round(w * img.height / img.width); const g = c.getContext('2d'); g.drawImage(img, 0, 0, c.width, c.height); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#a87423'; g.fillRect(0, 0, c.width, c.height); return c; }
+const canvasTex = c => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t; };
+function coverTexture(logo) {                               // the back of the folded card. Turned round, because its top edge ends up nearest the reader
+  const W = 1024, H = Math.round(W * WALL_H), c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d'); g.translate(W, H); g.rotate(Math.PI); paper(g, W, H);
+  g.strokeStyle = '#c0913f'; g.lineWidth = 6; g.strokeRect(26, 26, W - 52, H - 52); g.lineWidth = 2; g.strokeRect(40, 40, W - 80, H - 80);
+  const l = goldLogo(logo, 380); g.drawImage(l, (W - l.width) / 2, H * .80); return canvasTex(c);
+}
+const roundRect = (s, x, y, w, h, r) => { s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r); s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h); s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r); s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y); return s; };
 
 /* ---------- little 3D flowers and petals (real geometry, so they turn in the light) ---------- */
 function petalGeo(w = .62, cup = .28, nx = 4, ny = 7) {
@@ -109,7 +127,7 @@ export class FlowerShower {
 /* ---------- the diorama ---------- */
 export class Diorama {
   constructor(T, { preview = false } = {}) {
-    this.group = new THREE.Group(); this.lean = 0; this.leanDrawn = 0; this.t = 0; this.running = false; this.shadowsDirty = true; const G = this.group; this.o = new THREE.Object3D();
+    this.group = new THREE.Group(); this.lean = 0; this.leanDrawn = 0; this.t = 0; this.running = false; this.shadowsDirty = true; this.seat = new THREE.Vector3(); const G = this.group; this.o = new THREE.Object3D();
     const [h, d] = lights(); d.castShadow = true; d.shadow.mapSize.set(1536, 1536); const sc = d.shadow.camera; sc.left = -.95; sc.right = .95; sc.top = 1.25; sc.bottom = -.85; sc.near = .2; sc.far = 4.5; d.shadow.radius = 5; d.shadow.bias = -.0012; d.shadow.normalBias = .004; d.target.position.set(0, .35, .35); G.add(h, d, d.target);
 
     // floor: a clean garden over the printed picture, so the couple really leaves the card
@@ -121,7 +139,7 @@ export class Diorama {
 
     // back wall + arch open together like the cover of a card
     const wall = this.wall = new THREE.Group(); G.add(wall);
-    const box = new THREE.Mesh(new THREE.BoxGeometry(1, WALL_H, .012), [0, 0, 0, 0, 1, 2].map(i => i === 1 ? new THREE.MeshBasicMaterial({ map: T.garden }) : new THREE.MeshLambertMaterial({ color: i ? '#efe2cb' : '#c9a25a' }))); box.position.set(0, WALL_H / 2, -.006); wall.add(box);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(1, WALL_H, .012), [0, 0, 0, 0, 1, 2].map(i => i === 1 ? new THREE.MeshBasicMaterial({ map: T.garden }) : new THREE.MeshLambertMaterial(i ? { map: coverTexture(T.logo.image) } : { color: '#c9a25a' }))); box.receiveShadow = true; box.position.set(0, WALL_H / 2, -.006); wall.add(box);
     const ws = new THREE.Mesh(new THREE.PlaneGeometry(1, WALL_H), new THREE.ShadowMaterial({ opacity: .36, depthWrite: false })); ws.position.set(0, WALL_H / 2, .002); ws.receiveShadow = true; ws.renderOrder = 3; wall.add(ws);
     const pts = archPoints(), sh = new THREE.Shape(); [[.5, 0], [.5, WALL_H], [-.5, WALL_H], [-.5, 0]].forEach(([x, y], i) => sh[i ? 'lineTo' : 'moveTo'](x, y)); [...pts].reverse().forEach(([x, y]) => sh.lineTo(x, y));
     const ag = new THREE.ExtrudeGeometry(sh, { depth: .022, bevelEnabled: false, curveSegments: 1 }), uv = ag.attributes.uv, ap = ag.attributes.position; for (let i = 0; i < uv.count; i++) uv.setXY(i, ap.getX(i) + .5, ap.getY(i) / WALL_H);
@@ -145,7 +163,9 @@ export class Diorama {
     // the four services stand up from their printed places as little gold-edged cards
     const plate = document.createElement('canvas'); plate.width = 420; plate.height = 330; { const g = plate.getContext('2d'); const rr = (i, r) => { g.beginPath(); g.roundRect(i, i, 420 - 2 * i, 330 - 2 * i, r); }; rr(4, 34); g.fillStyle = '#1c2a12'; g.fill(); g.lineWidth = 7; g.strokeStyle = '#d3a855'; g.stroke(); rr(16, 24); g.lineWidth = 1.6; g.strokeStyle = 'rgba(230,195,120,.6)'; g.stroke(); }
     const pt = new THREE.CanvasTexture(plate); pt.colorSpace = THREE.SRGBColorSpace; pt.anisotropy = 8;
-    this.icons = [-.345, -.115, .115, .345].map((x, i) => { const g = new THREE.Group(), a = card(pt, .2, 0, 0, 50, { shadow: true, depthWrite: true, alphaTest: .3 }), b = card(T['icon' + (i + 1)], .172, 0, .0155, 51); b.position.z = .012; g.add(a, b); g.position.set(x, .004, DEPTH.icons); G.add(g); return g; });
+    this.icons = [-.345, -.115, .115, .345].map((x, i) => { const g = new THREE.Group(), a = card(pt, .2, 0, 0, 50, { shadow: true, depthWrite: true, alphaTest: .3 }), b = card(T['icon' + (i + 1)], .172, 0, .0155, 51); b.position.z = .012; const spin = new THREE.Group(); spin.add(a, b); g.add(spin); g.userData = { spin, plate: a, icon: b }; g.position.set(x, .004, DEPTH.icons); G.add(g); return g; });
+
+    this.tv = this.makeTV(T); this.icons[1].userData.spin.add(this.tv);
 
     // 3D blossoms and leaves on the arch and along the ground
     const spots = []; const on = (parent, x, y, z, s, n) => spots.push({ parent, x, y, z, s, n });
@@ -168,12 +188,33 @@ export class Diorama {
     this.fly = new THREE.Group(); this.wings = [1, -1].map(s => { const p = new THREE.Group(), m = new THREE.Mesh(wg, wm); p.scale.x = s; p.add(m); this.fly.add(p); return p; }); this.fly.add(new THREE.Mesh(new THREE.CapsuleGeometry(.0022, .03, 2, 6), new THREE.MeshBasicMaterial({ color: '#4a2a0d' }))); G.add(this.fly);
     this.pose(0);
   }
+  /** the paper television that "Cinematic Films" turns into. Built facing backwards: it is the other side of the little card */
+  makeTV(T) {
+    const g = new THREE.Group(), { w, h, screen: sw, legs } = TV, sh = sw * 9 / 16, sy = legs + h - .045 - sh, lam = (color, o) => new THREE.MeshLambertMaterial({ color, ...o }), put = (geo, mat, x, y, z, cast = true) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; g.add(m); return m; };
+    const c = document.createElement('canvas'); c.width = 1024; c.height = Math.round(1024 * h / w); { const x = c.getContext('2d'), k = 1024 / w; paper(x, c.width, c.height); x.strokeStyle = '#c0913f'; x.lineWidth = 4; x.beginPath(); x.roundRect(11, 11, c.width - 22, c.height - 22, 34); x.stroke(); const l = goldLogo(T.logo.image, 124); x.drawImage(l, (c.width - l.width) / 2, c.height - .018 * k - l.height); }
+    const layer = (inset, hole, depth, z, mats) => { const s = roundRect(new THREE.Shape(), -w / 2 + inset, legs + inset, w - 2 * inset, h - 2 * inset, .04), p = roundRect(new THREE.Path(), -sw / 2 - hole, sy - hole, sw + 2 * hole, sh + 2 * hole, .016); s.holes.push(p); const e = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: false, curveSegments: 5 }), u = e.attributes.uv, q = e.attributes.position; for (let i = 0; i < u.count; i++) u.setXY(i, q.getX(i) / w + .5, (q.getY(i) - legs) / h); return put(e, mats, 0, 0, z); };
+    layer(0, .006, .03, .012, [lam('#ffffff', { map: canvasTex(c) }), lam('#d8b26a')]);                       // front sheet
+    layer(.012, -.004, .012, 0, [lam('#c99b4c'), lam('#b98a3c')]);                                            // gold sheet behind it, showing as a thin rim
+    put(new THREE.ShapeGeometry(roundRect(new THREE.Shape(), -w / 2 + .004, legs + .004, w - .008, h - .008, .04), 5), lam('#e6d3b1', { side: THREE.DoubleSide }), 0, 0, -.004);
+    put(new THREE.PlaneGeometry(sw, sh), new THREE.MeshBasicMaterial({ color: '#17110b' }), 0, sy + sh / 2, .002, false);
+    const pic = this.pic = put(new THREE.PlaneGeometry(sw, sh), new THREE.MeshBasicMaterial({ color: '#000000' }), 0, sy + sh / 2, .004, false); pic.visible = false;
+    for (const s of [-1, 1]) { const l = put(new THREE.BoxGeometry(.03, legs + .03, .012), lam('#c99b4c'), s * w * .36, legs / 2, .012); l.rotation.z = s * .22; const a = put(new THREE.BoxGeometry(.011, .24, .006), lam('#d2a659'), s * .062, legs + h + .105, .008); a.rotation.z = -s * .5; put(new THREE.SphereGeometry(.014, 12, 8), lam('#e6c17a'), s * .119, legs + h + .21, .008); const k = put(new THREE.CylinderGeometry(.018, .018, .012, 20), lam('#c99b4c'), .40 + s * .028, legs + .036, .046); k.rotation.x = Math.PI / 2; k.scale.set(.8, 1, .8); }
+    put(new THREE.CylinderGeometry(.045, .045, .014, 20, 1, false, -Math.PI / 2, Math.PI), lam('#e6c17a'), 0, legs + h - .002, .012).rotation.x = -Math.PI / 2;
+    const fl = [[-.50, .02, .036, 'jasmine'], [-.455, -.01, .030, 'rose'], [-.41, .012, .026, 'jasmine'], [-.525, .068, .026, 'rose'], [-.37, -.004, .02, 'jasmine'], [-.53, .108, .019, 'jasmine']]; fl.forEach(([x, y, s, k], i) => { const m = put(GEO[k], vtx(), x, legs + y, .056); m.scale.setScalar(s); m.rotation.set(-.25, .15 * (i % 3 - 1), i); });
+    g.rotation.y = Math.PI; g.visible = false; return g;
+  }
+  /** what the screen shows: a still at first, the film as soon as it runs */
+  setPicture(tex) { const m = this.pic.material; if (!tex || m.map === tex) return; m.map = tex; m.color.set('#ffffff'); m.needsUpdate = true; }
+  get filmOn() { return this.running && this.t > FILM_AT; }
+  get filmNear() { return this.running && this.t > FOLD; }      // from here on, losing the card for a while must not start everything again
   play() { this.t = 0; this.running = true; this.group.visible = true; }
   update(dt) { this.t += dt; this.pose(this.t); }
   /** whole opening as a function of time, so it can be replayed or checked at any moment */
   pose(t) {
     t = Math.max(0, t - .4);                                // the flowers get a head start, then the card opens behind them
-    const D = DEPTH, g = this.group; const lean = this.lean; this.shadowsDirty = t < 5 || Math.abs(lean - this.leanDrawn) > .01; if (this.shadowsDirty) this.leanDrawn = lean;
+    const now = t, fold = inOut(seg(t, FOLD, FOLD_FOR)), folding = t > FOLD, hero = seg(t, LEAP, .8), grow = seg(t, GROW, GROW_FOR);
+    if (folding) t = mix(4.8, .86, fold);                   // folding is the opening played backwards; whatever only sways or drifts keeps using `now`
+    const D = DEPTH, g = this.group; const lean = this.lean; this.shadowsDirty = now < 5 || (now > LEAVE && now < LIT + .5) || Math.abs(lean - this.leanDrawn) > .01; if (this.shadowsDirty) this.leanDrawn = lean;
     this.floorMat.opacity = seg(t, .75, .35);
     // cover lifts up from the card
     const w = seg(t, .85, 1.35); this.wall.visible = t > .8; this.wall.rotation.x = (1 - outBack(inOut(w), .9)) * Math.PI / 2 * .985 - lean * inOut(w); this.wall.position.y = .012 * (1 - w);
@@ -182,19 +223,38 @@ export class Diorama {
     this.arch.position.z = .003 + s(D.arch, 1.7); this.veil.position.z = .004 + s(D.veil, 1.75); this.tag.position.z = .005 + s(D.tagline, 1.9); this.logo.position.z = .006 + s(D.logo, 1.9);
     this.logo.userData.mesh.userData.reveal.value = inOut(seg(t, 2.5, .9)); this.tag.userData.mesh.userData.reveal.value = inOut(seg(t, 2.95, .9));
     // couple: starts lying exactly on its printed place, then stands up and steps back
-    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .8; this.couple.rotation.x = -(1 - c) * Math.PI / 2 - lean * clamp(c); this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs);
+    const c = outBack(seg(t, 1.55, 1.15), .9), cs = inOut(seg(t, 1.55, 1.25)); this.couple.visible = t > .8; this.couple.rotation.x = -(1 - c) * Math.PI / 2 - lean * clamp(c); this.couple.position.set(0, .006 - .03 * cs, (1166 / 1200 - HINGE) * (1 - cs) + D.couple * cs); this.couple.scale.setScalar(1 / .96 * (1 - cs) + cs); if (folding) this.couple.scale.z = clamp((t - .95) / .6, .02);   // flat again before the cover comes down on it
     const rise = (o, a, z, d = .8) => { const k = seg(t, a, d); o.visible = k > 0; o.position.z = z; o.rotation.x = -lean; o.scale.set(1, Math.max(.001, outBack(k, 1.5)), 1); };
     rise(this.flR, 2.2, D.flowersR); rise(this.flL, 2.3, D.flowersL);
-    this.icons.forEach((o, i) => { const k = seg(t, 2.75 + i * .13, .7); o.visible = k > 0; o.rotation.x = -Math.PI / 2 + (Math.PI / 2 - .34 - lean * .55) * outBack(k, 1.7); });
-    this.love.position.z = D.love; this.love.rotation.x = -lean; this.love.visible = t > 3.2; this.love.position.y = Math.sin(t * 1.1) * .004;
+    this.icons.forEach((o, i) => { const k = seg(t, 2.75 + i * .13, .7); o.visible = k > 0; o.rotation.x = -Math.PI / 2 + (Math.PI / 2 - .34 - lean * .55) * outBack(k, 1.7); o.scale.setScalar(folding ? Math.max(.001, Math.min(1, k * 5)) : 1); });
+    this.love.position.z = D.love; this.love.rotation.x = -lean; this.love.visible = t > 3.2; this.love.position.y = Math.sin(now * 1.1) * .004;
     const lk = seg(t, 3.3, 1.5); this.love.userData.mesh.userData.reveal.value = inOut(lk);
     // wind
-    const wind = Math.sin(t * 1.3) * .012 + Math.sin(t * 2.1 + 1) * .006; this.flL.rotation.z = wind; this.flR.rotation.z = -wind * .8; this.veil.rotation.y = Math.sin(t * .9) * .015;
+    const wind = Math.sin(now * 1.3) * .012 + Math.sin(now * 2.1 + 1) * .006; this.flL.rotation.z = wind; this.flR.rotation.z = -wind * .8; this.veil.rotation.y = Math.sin(now * .9) * .015;
     const o = this.o;
     for (const { m, list } of this.blooms) { list.forEach((b, i) => { const k = outBack(seg(t, 2.35 + b.d, .7), 2); o.position.set(b.x, b.y, b.z); o.rotation.set(b.rx, b.ry, b.rz + wind * 2); o.scale.setScalar(Math.max(1e-4, b.s * k)); o.updateMatrix(); m.setMatrixAt(i, o.matrix); }); m.instanceMatrix.needsUpdate = true; m.visible = t > 2.3; }
     // drifting petals
-    const at = Math.max(0, t - 1.2); this.airP.forEach((p, i) => { const cyc = p.ph + at * p.sp, u = cyc % 1, y = 1.42 - u * 1.55, on = Math.abs(p.x) < .49 && p.z > 0; const yy = on ? Math.max(.008, y) : y - .12, land = on && y < .008; const fade = Math.min(1, u * 9, (1 - u) * 11) * clamp(at * 1.2); o.position.set(p.x + Math.sin(cyc * 9 + p.a) * p.q, yy, p.z + Math.cos(cyc * 7 + p.b) * p.q); land ? o.rotation.set(-Math.PI / 2, 0, p.a) : o.rotation.set(p.a + t * p.w, p.b + t * p.w * .7, p.a); o.scale.setScalar(Math.max(1e-4, p.s * fade)); o.updateMatrix(); this.air.setMatrixAt(i, o.matrix); }); this.air.instanceMatrix.needsUpdate = true;
-    // butterfly
-    const f = this.fly; f.visible = t > 3.1; if (f.visible) { let x, y, z, flap = Math.sin(t * 21) * .95; const wp = [-.40 + lk * .27, .70 - lk * .05 + Math.sin(t * 6) * .012, D.love + .03]; const q = t - 4.8, e = inOut(clamp(q / 1.6)); const ox = Math.sin(q * .55 + 3.5) * .36, oy = .88 + Math.sin(q * 1.1) * .11, oz = .50 + Math.cos(q * .55 + 3.5) * .17; const i = outCubic(seg(t, 3.1, .3)); x = wp[0] * (1 - e) + ox * e; y = (wp[1] + (1 - i) * .25) * (1 - e) + oy * e; z = wp[2] * (1 - e) + oz * e; f.position.set(x, y * Math.cos(lean), z - y * Math.sin(lean)); f.rotation.set(-.55 - lean, Math.sin(t * .7) * .4, -.35 + Math.sin(t * 1.7) * .25); this.wings[0].rotation.y = -flap; this.wings[1].rotation.y = flap; }
+    const at = Math.max(0, now - 1.2), shut = fold > .9, G0 = shut ? .045 : .008; this.airP.forEach((p, i) => { const cyc = p.ph + at * p.sp, u = cyc % 1, y = 1.42 - u * 1.55, on = Math.abs(p.x) < .49 && p.z > 0; const yy = on ? Math.max(G0, y) : y - .12, land = on && y < G0; const fade = Math.min(1, u * 9, (1 - u) * 11) * clamp(at * 1.2) * (Math.abs(p.x) < .62 && p.z > TV.z - .1 ? 1 - grow : 1); o.position.set(p.x + Math.sin(cyc * 9 + p.a) * p.q, yy, p.z + Math.cos(cyc * 7 + p.b) * p.q); land ? o.rotation.set(-Math.PI / 2, 0, p.a) : o.rotation.set(p.a + now * p.w, p.b + now * p.w * .7, p.a); o.scale.setScalar(Math.max(1e-4, p.s * fade)); o.updateMatrix(); this.air.setMatrixAt(i, o.matrix); }); this.air.instanceMatrix.needsUpdate = true;
+    // "Cinematic Films": dips when the butterfly lands on it, leaps clear of the closing cover, then turns round and grows into the TV
+    const H = this.icons[1], { spin, plate, icon } = H.userData, up = inOut(hero), G = inOut(grow), ph = .2 * 330 / 420, full = TV.legs + TV.h, wide = TV.w * TV.size, tall = full * TV.size;
+    const dip = now > LAND ? Math.exp(-(now - LAND) * 5) * Math.sin((now - LAND) * 15) * .2 : 0;
+    const bob = Math.sin((now - LEAP) * 3) * .008 * up * (1 - G), w1 = mix(mix(.2, .36, up), wide, G), h1 = mix(mix(ph, ph * 1.8, up), tall, outBack(grow, .7));
+    if (folding) { H.visible = true; H.scale.setScalar(1); }
+    if (folding || now > LAND) H.rotation.x = mix(-.34 - lean * .55, -lean, up) - dip;
+    H.position.set(mix(-.115, 0, up), mix(mix(.004, .30, up) + .10 * Math.sin(Math.PI * hero), .042, G) + bob, mix(mix(D.icons, 1.26, up), TV.z, G));
+    const turn = Math.PI * inOut(seg(grow, .05, .7)), back = Math.cos(turn) < 0; spin.rotation.y = turn; plate.visible = icon.visible = !back; this.tv.visible = back;
+    for (const o of [plate, icon]) o.scale.set(w1 / .2, h1 / ph, 1); this.tv.scale.set(w1 / TV.w, h1 / full, w1 / TV.w);
+    // the screen comes on like an old set: a bright line that opens up
+    const on = now - LIT; this.pic.visible = on > 0; if (on > 0) { const k = outCubic(seg(on, .12, .3)); this.pic.scale.set(outCubic(seg(on, 0, .14)), mix(.012, 1, k), 1); }
+    // butterfly: writes the lettering, circles the couple, then sits down on "Cinematic Films" and rides along
+    const f = this.fly; f.visible = now > 3.1; if (f.visible) {
+      const fk = seg(now, 3.3, 1.5), wp = [-.40 + fk * .27, .70 - fk * .05 + Math.sin(now * 6) * .012, D.love + .03], q = now - 4.8, e = inOut(clamp(q / 1.6)), i = outCubic(seg(now, 3.1, .3));
+      const x = wp[0] * (1 - e) + (Math.sin(q * .55 + 3.5) * .36) * e, y = (wp[1] + (1 - i) * .25) * (1 - e) + (.88 + Math.sin(q * 1.1) * .11) * e, z = wp[2] * (1 - e) + (.50 + Math.cos(q * .55 + 3.5) * .17) * e;
+      f.position.set(x, y * Math.cos(lean), z - y * Math.sin(lean));
+      const go = seg(now, LEAVE, LAND - LEAVE), k = inOut(go), hop = Math.sin(Math.PI * grow), air = Math.max(1 - inOut(seg(go, .85, .15)), Math.min(1, hop * 2.5));      // air: 1 flying, 0 sitting
+      if (go > 0) { this.seat.set(.30 * G, h1 + .036, .012 * (1 - G) - .012 * G).applyEuler(H.rotation).add(H.position); f.position.lerp(this.seat, k); f.position.y += Math.sin(Math.PI * k) * .10 + hop * .13; f.position.z += Math.sin(Math.PI * k) * .24 + hop * .08; f.position.x += Math.sin(go * Math.PI * 2) * .07 * (1 - go); }
+      const fly = go > 0 ? air : 1, flap = mix(.55 + Math.sin(now * 2.4) * .38, Math.sin(now * 21) * .95, fly);
+      f.rotation.set(-.55 * mix(.3, 1, fly) - lean, Math.sin(now * .7) * .4 * mix(.4, 1, fly), mix(-.12, -.35 + Math.sin(now * 1.7) * .25, fly)); this.wings[0].rotation.y = -flap; this.wings[1].rotation.y = flap; f.scale.setScalar(1 + .55 * k);
+    }
   }
 }

@@ -1,11 +1,11 @@
 import * as THREE from './lib/three.module.min.js';
-import { Pose, Calm } from './qr-pose.js?v=5';
-import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=5';
-import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=5';
+import { Pose, Calm } from './qr-pose.js?v=6';
+import { align, makeTemplate, homography, at, mul } from './plane-track.js?v=6';
+import { Diorama, FlowerShower, loadTextures, CARD_H, HINGE } from './scene.js?v=6';
 
 const $ = id => document.getElementById(id), show = (id, on) => $(id).classList.toggle('off', !on);
 const q = new URLSearchParams(location.search), stage = $('stage');
-const VERSION = 'v5', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
+const VERSION = 'v6', card3D = () => { try { return new THREE.WebGLRenderer({ canvas: $('gl'), antialias: true, alpha: true, powerPreference: 'high-performance' }); } catch (e) { stuck('This phone’s browser can’t show 3D. Update Chrome, or open this page on another phone.', '3D off'); throw e; } };
 const renderer = card3D();
 renderer.autoClear = false; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
 const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(45, 1, .02, 60); camera.matrixAutoUpdate = false;
@@ -28,16 +28,37 @@ addEventListener('resize', resize);
 const LEAN_FROM = 48 * Math.PI / 180, LEAN_MAX = 46 * Math.PI / 180, eye = new THREE.Vector3();
 function lean(dt) { eye.setFromMatrixPosition(camera.matrix); const up = Math.atan2(eye.y - .3, Math.hypot(eye.x, eye.z - .4)), to = Math.min(LEAN_MAX, Math.max(0, (up - LEAN_FROM) * 1.1)); S.dio.lean += (to - S.dio.lean) * (1 - Math.exp(-dt * 5)); }
 
-function open() { S.played = true; S.dio.play(); S.shower.play(); show('guide', false); S.toolsAt = performance.now() + 5200; }
+function open() { rewindFilm(); S.played = true; S.dio.play(); S.shower.play(); show('guide', false); S.toolsAt = performance.now() + 5200; loadFilm(); }
 $('replay').onclick = () => open();
+
+/* ---------- the film on the paper TV ---------- */
+// It starts without sound, because phones only allow sound after a tap. A phone that will not start it at all gets a "Play film" button.
+const film = { v: null, on: false, sound: false, blocked: false };
+S.film = film;
+function loadFilm() {
+  if (film.v) return; const v = film.v = document.createElement('video'); v.muted = true; v.loop = true; v.playsInline = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', ''); v.preload = 'auto'; v.src = 'assets/showreel.mp4?v=6';
+  v.style.cssText = 'width:2px;height:2px;inset:auto auto 0 0;opacity:.01;pointer-events:none'; stage.prepend(v);        // some phones only decode a video that is part of the page
+  film.tex = new THREE.VideoTexture(v); film.tex.colorSpace = THREE.SRGBColorSpace; film.tex.generateMipmaps = false;
+  new THREE.TextureLoader().loadAsync('assets/showreel.jpg?v=6').then(t => { t.colorSpace = THREE.SRGBColorSpace; if (!film.shown) S.dio.setPicture(t); }).catch(() => {});
+  v.play().then(() => { if (!film.on) { v.pause(); v.currentTime = 0; } }).catch(() => {});                              // a silent moment of play makes phones fetch it ahead of time
+}
+function rewindFilm() { const v = film.v; film.on = false; if (v) { v.pause(); v.currentTime = 0; } }
+function playFilm() { const v = film.v; v.muted = !film.sound; v.play().then(() => { film.blocked = false; }).catch(e => { if (e.name === 'AbortError') return; if (film.sound) { film.sound = false; playFilm(); } else film.blocked = true; }); }
+function runFilm() {
+  const v = film.v; if (!v) return; const on = S.dio.filmOn && scene.visible && !document.hidden;
+  if (on !== film.on) { film.on = on; on ? playFilm() : v.pause(); }
+  if (on && !film.shown && v.currentTime > 0 && v.readyState >= 2) { film.shown = true; S.dio.setPicture(film.tex); }
+}
+$('sound').onclick = () => { if (film.blocked) film.sound = true; else film.sound = !film.sound; playFilm(); };
 
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame); const dt = Math.min(.05, (now - last) / 1000); last = now; if (!S.dio) return;
   if (S.mode === 'ar') track(now); else if (S.mode === 'view') orbit(dt); if (S.mode && scene.visible) lean(dt);
-  if (S.freeze !== undefined) { S.dio.pose(S.freeze); S.shower.t = S.freeze - 1e-4; S.shower.update(1e-4, camera.aspect); } else { if (S.played) S.dio.update(dt); S.shower.update(dt, camera.aspect); }
-  const again = !!S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible), cam = S.mode === 'view' && !!S.offerCam && again, skip = S.mode === 'ar' && !scene.visible && now - S.lostAt > 9000, key = `${again}${cam}${skip}`;
-  if (key !== S.tools) { S.tools = key; show('replay', again); show('retry', cam); show('noCam', skip); show('tools', again || skip); }
+  if (S.freeze !== undefined) { S.dio.pose(S.freeze); S.shower.t = S.freeze - 1e-4; S.shower.update(1e-4, camera.aspect); } else { if (S.played && scene.visible) S.dio.update(dt); S.shower.update(dt, camera.aspect); }
+  runFilm();
+  const again = !!S.mode && S.played && now > S.toolsAt && (S.mode === 'view' || scene.visible), cam = S.mode === 'view' && !!S.offerCam && again, skip = S.mode === 'ar' && !scene.visible && now - S.lostAt > 9000, tv = again && film.on, key = `${again}${cam}${skip}${tv}${film.sound}${film.blocked}`;
+  if (key !== S.tools) { S.tools = key; show('replay', again); show('retry', cam); show('noCam', skip); show('sound', tv); $('sound').textContent = film.blocked ? 'Play film' : film.sound ? 'Sound off' : 'Sound on'; show('tools', again || skip); }
   draw();
 }
 function draw() {
@@ -60,7 +81,7 @@ function place(src, P, now) {                                 // P: the pattern'
   }
   S.target = c; camera.matrix.compose(c.p, c.q, one).multiply(CARD_FROM_SCENE).invert(); camera.matrixWorldNeedsUpdate = true;
   S.src = src; S.lastSeen = now; if (S.print) S.print.visible = src === 'qr';
-  if (swap || !S.played || gap > 6000) open(); else show('guide', false);
+  if (!S.played || ((swap || gap > 6000) && !S.dio.filmNear)) open(); else show('guide', false);
 }
 function lock(src, t, H) { S.lock = { src, t, H, pose: new Pose(src === 'qr' ? .5 : .5, src === 'qr' ? .5 : CARD_H / 2), vel: [0, 0], miss: 0, tried: 0, born: performance.now() }; S.ctl?.stopProcessVideo?.(); }
 function wholeCard(H) {                                       // is that QR code the one printed on the card, with the card around it?
@@ -86,7 +107,7 @@ function qrTemplate(text, { n, bits }) {
   for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (bits[y * n + x]) g.fillRect((x + q) * k, (y + q) * k, k, k); return templates[text] = makeTemplate(c, .5 + q / n, .5 + q / n);
 }
 async function qrLoop() {
-  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=5'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
+  if (S.qrOn) return; S.qrOn = true; const wk = new Worker('qr-worker.js?v=6'), ask = () => new Promise((ok, no) => { wk.onmessage = e => ok(e.data); wk.onerror = no; S.pctx.drawImage(S.video, 0, 0, S.pw, S.ph); const d = S.pctx.getImageData(0, 0, S.pw, S.ph); wk.postMessage({ buf: d.data.buffer, w: S.pw, h: S.ph }, [d.data.buffer]); });
   try { while (S.mode === 'ar') {
     if (S.lock || S.found) { await wait(60); continue; }
     const w = S.pw, k = S.vw / S.pw, r = await ask(); if (!r || !/pixter/i.test(r.text) || w !== S.pw || r.squares.good < .85 || S.lock) { await wait(40); continue; }
@@ -122,7 +143,7 @@ function checkBack() {
   if (real > 250 && drawn < real * .15) { S.backOff = true; console.warn('Camera backdrop off'); renderer.clear(); }
 }
 function fitBack() { if (S.back && S.vw) { const a = stage.clientWidth / stage.clientHeight, b = S.vw / S.vh; S.back.mat.uniforms.cut.value.set(Math.min(1, a / b), Math.min(1, b / a)); } }
-async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg?v=5'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
+async function cardTemplate() { if (S.cardT) return; const i = new Image(); i.src = 'assets/card.jpg?v=6'; await i.decode(); S.cardT = makeTemplate(i, .5, CARD_H / 2); }
 
 /* ---------- starting up: whatever the phone does, the card opens ---------- */
 const wait = ms => new Promise(r => setTimeout(r, ms)), fail = (name, msg = name) => Object.assign(new Error(msg), { name });
@@ -187,10 +208,10 @@ function cameraOff(e, run) {
 function note(text, code) { $('note').textContent = text; if (code) $('note').append(Object.assign(document.createElement('small'), { textContent: `${VERSION} ${code}` })); show('note', !!text); clearTimeout(S.noteT); if (text) S.noteT = setTimeout(() => show('note', false), 9000); }
 
 /* ---------- 3D view without a camera ---------- */
-const O = { yaw: -.32, pitch: .42, ty: -.32, tp: .42, idle: 0, down: null };
+const O = { yaw: -.32, pitch: .42, ty: -.32, tp: .42, idle: 0, down: null, far: 0 };
 function orbit(dt) {
-  O.idle += dt; if (!O.down && O.idle > 2.5) O.ty = Math.sin((O.idle - 2.5) * .35 - .55) * .5; O.yaw += (O.ty - O.yaw) * Math.min(1, dt * 5); O.pitch += (O.tp - O.pitch) * Math.min(1, dt * 5);
-  const r = S.dist || (camera.aspect < .8 ? 3.15 : 2.9), t = new THREE.Vector3(0, .42, .45), p = new THREE.Vector3(Math.sin(O.yaw) * Math.cos(O.pitch), Math.sin(O.pitch), Math.cos(O.yaw) * Math.cos(O.pitch)).multiplyScalar(r).add(t);
+  O.idle += dt; if (!O.down && O.idle > 2.5) O.ty = Math.sin((O.idle - 2.5) * .35 - .55) * (S.dio.filmNear ? .22 : .5); O.yaw += (O.ty - O.yaw) * Math.min(1, dt * 5); O.pitch += (O.tp - O.pitch) * Math.min(1, dt * 5);
+  O.far += ((S.dio.filmNear ? 1 : 0) - O.far) * Math.min(1, dt * 1.6); const r = S.dist || (camera.aspect < .8 ? 3.15 + .1 * O.far : 2.9), t = new THREE.Vector3(0, .42, .45), p = new THREE.Vector3(Math.sin(O.yaw) * Math.cos(O.pitch), Math.sin(O.pitch), Math.cos(O.yaw) * Math.cos(O.pitch)).multiplyScalar(r).add(t);
   camera.matrix.lookAt(p, t, new THREE.Vector3(0, 1, 0)).setPosition(p); camera.matrixWorldNeedsUpdate = true;
 }
 S.orbit = O;
@@ -198,7 +219,7 @@ $('gl').addEventListener('pointerdown', e => { if (S.mode === 'view') { O.down =
 $('gl').addEventListener('pointermove', e => { if (O.down) { O.ty = Math.max(-1.35, Math.min(1.35, O.down[2] - (e.clientX - O.down[0]) * .006)); O.tp = Math.max(.05, Math.min(1.45, O.down[3] + (e.clientY - O.down[1]) * .005)); O.idle = -4; } });
 addEventListener('pointerup', () => O.down = null); addEventListener('pointercancel', () => O.down = null);
 async function makePrint() {                                  // the printed card itself, for when there is no real one under the scene
-  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg?v=5'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (S.print) return; const t = await new THREE.TextureLoader().loadAsync('assets/card.jpg?v=6'); if (S.print) return; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
   S.print = new THREE.Mesh(new THREE.BoxGeometry(1, .008, CARD_H), [0, 0, 1, 0, 0, 0].map(i => new THREE.MeshBasicMaterial(i ? { map: t } : { color: '#cdbb9b' }))); S.print.position.set(0, -.0045, CARD_H / 2 - HINGE); S.dio.group.add(S.print);
 }
 async function startView(run = S.run = (S.run || 0) + 1) {
